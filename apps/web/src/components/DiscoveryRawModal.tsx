@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import type { DiscoveryDetail, DiscoveryRoundDetail, DiscoverySource } from '@tagexplore/core';
+import { formatTagId } from '@tagexplore/core';
 import * as api from '../api.js';
 
 interface Props {
@@ -38,14 +39,16 @@ function coordinates(lat: number | null, lon: number | null): string {
 function SourceTag({ source }: { source: DiscoverySource }): JSX.Element {
   return (
     <span className="source-tag" data-source={source}>
-      {source === 'cbor' ? 'HTTP CBOR' : 'LOG SCRAPE'}
+      {source === 'cbor' ? 'HTTP CBOR' : source === 'ttn' ? 'LORAWAN TTN' : 'LOG SCRAPE'}
     </span>
   );
 }
 
 /** A reader's own round: how it arrived, when, and what it reported about itself. */
 function RoundBlock({ round }: { round: DiscoveryRoundDetail }): JSX.Element {
-  const pushed = round.source === 'cbor';
+  // A TTN round is pushed too — it has a real arrival time — but measures no
+  // campaign duration, so `durationSeconds` is always null on it.
+  const pushed = round.source !== 'log';
   return (
     <div className="raw-round">
       <div className="raw-round-head">
@@ -87,7 +90,7 @@ function RoundBlock({ round }: { round: DiscoveryRoundDetail }): JSX.Element {
           <>
             <dt>Primary</dt>
             <dd className="mono">
-              {round.post.primaryDeviceId.toString(16).toUpperCase()} <span className="dim">({round.post.primaryDeviceId})</span>
+              {formatTagId(round.post.primaryDeviceId) ?? round.post.primaryDeviceId} <span className="dim">({round.post.primaryDeviceId})</span>
             </dd>
             <dt>Session clock</dt>
             <dd>{utcStamp(round.post.sessionUtc)}</dd>
@@ -145,7 +148,12 @@ export function DiscoveryRawModal({ bracketAt, orgId, excludeDeviceImeis, onClos
     return () => window.removeEventListener('keydown', onKey);
   }, [onClose]);
 
-  const pushed = detail?.rounds.some((r) => r.source === 'cbor') ?? false;
+  // The header names the best path any round came by: CBOR, then TTN, then log.
+  const headSource: DiscoverySource = detail?.rounds.some((r) => r.source === 'cbor')
+    ? 'cbor'
+    : detail?.rounds.some((r) => r.source === 'ttn')
+      ? 'ttn'
+      : 'log';
 
   return (
     <div className="modal-overlay" onClick={onClose}>
@@ -153,7 +161,7 @@ export function DiscoveryRawModal({ bracketAt, orgId, excludeDeviceImeis, onClos
         <div className="modal-head">
           <h2>Raw discovery</h2>
           <span className="mono dim">{stamp(bracketAt)}</span>
-          {detail && <SourceTag source={pushed ? 'cbor' : 'log'} />}
+          {detail && <SourceTag source={headSource} />}
           <button className="pill" style={{ marginLeft: 'auto' }} onClick={onClose}>
             Close
           </button>

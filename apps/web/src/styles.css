@@ -882,7 +882,8 @@ main {
 }
 /* Pushed straight from the unit: the better of the two paths, and coloured to
    match the LIVE badge, which is the other "this is current" signal. */
-.source-tag[data-source='cbor'] {
+.source-tag[data-source='cbor'],
+.source-tag[data-source='ttn'] {
   color: #4fbf8b;
 }
 .source-tag[data-source='log'] {

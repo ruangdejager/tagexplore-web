@@ -6,6 +6,7 @@ import { inferDeviceIdentities } from '../infer/identity.js';
 import { ingestDevice } from './ingest.js';
 import { fetchDeviceSchedule } from './farmrangerClient.js';
 import { pollDevicePosition } from './position.js';
+import { isTtnDevice } from './ttn.js';
 
 /**
  * Polling follows each device's own daily report schedule, read from the
@@ -164,6 +165,10 @@ export function createScheduler(store: Store, config: Config, bus?: LiveBus): Sc
 
       for (const device of store.listDevices()) {
         if (!device.active) continue;
+        // A TTN application's virtual reader has no modem behind it: no
+        // events feed to read a position off, no syslog, no radio identity.
+        // Its data arrives by webhook only.
+        if (isTtnDevice(device.imei)) continue;
 
         // Pass one: the reader's own position and geofences, for every active
         // device however its readings arrive. This is the only thing that

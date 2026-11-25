@@ -8,6 +8,7 @@ import type {
   OrgAccessRequestRow,
   OrgTagRow,
   OrganisationRow,
+  TtnApplicationRow,
   UnclaimedTagRow,
   UserRole,
 } from '../api.js';
@@ -19,12 +20,13 @@ interface Props {
   onDataChanged: () => void;
 }
 
-type Tab = 'orgs' | 'users' | 'devices' | 'tags' | 'requests';
+type Tab = 'orgs' | 'users' | 'devices' | 'lorawan' | 'tags' | 'requests';
 
 const TABS: Array<{ id: Tab; label: string }> = [
   { id: 'orgs', label: 'Organisations' },
   { id: 'users', label: 'Users' },
   { id: 'devices', label: 'Devices' },
+  { id: 'lorawan', label: 'LoRaWAN' },
   { id: 'tags', label: 'Tags' },
   { id: 'requests', label: 'Requests' },
 ];
@@ -111,6 +113,7 @@ export function AdminPanel({ currentUserId, onClose, onDataChanged }: Props): JS
         {tab === 'orgs' && <OrgsTab orgs={orgs} run={run} />}
         {tab === 'users' && <UsersTab orgs={orgs} currentUserId={currentUserId} run={run} />}
         {tab === 'devices' && <DevicesTab orgs={orgs} run={run} />}
+        {tab === 'lorawan' && <LoRaWanTab orgs={orgs} run={run} />}
         {tab === 'tags' && <TagsTab orgs={orgs} run={run} />}
         {tab === 'requests' && <RequestsTab orgs={orgs} run={run} />}
       </div>
@@ -183,6 +186,132 @@ function OrgsTab({ orgs, run }: { orgs: OrganisationRow[]; run: Run }): JSX.Elem
                     }}
                   >
                     Delete
+                  </button>
+                </div>
+              </td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </>
+  );
+}
+
+// --- LoRaWAN (TTN) ------------------------------------------------------------
+
+/**
+ * TTN applications and the organisation each one's uplinks belong to. A tag
+ * reporting over LoRaWAN names no reader, so this mapping is what places its
+ * readings: each application gets a virtual reader, `ttn:<application id>`,
+ * which then shows up in Devices like any other.
+ */
+function LoRaWanTab({ orgs, run }: { orgs: OrganisationRow[]; run: Run }): JSX.Element {
+  const [apps, setApps] = useState<TtnApplicationRow[]>([]);
+  const [applicationId, setApplicationId] = useState('');
+  const [orgId, setOrgId] = useState('');
+  const [label, setLabel] = useState('');
+
+  const reload = useCallback(() => {
+    api
+      .fetchTtnApplications()
+      .then((res) => setApps(res.applications))
+      .catch(() => setApps([]));
+  }, []);
+  useEffect(reload, [reload]);
+
+  const firstOrg = orgs[0]?.id ?? '';
+  const chosenOrg = orgId || firstOrg;
+
+  return (
+    <>
+      <form
+        className="admin-form"
+        onSubmit={(e) => {
+          e.preventDefault();
+          const id = applicationId.trim();
+          if (!id || !chosenOrg) return;
+          void run(() => api.createTtnApplication(id, chosenOrg, label.trim()), `Mapped ${id}.`).then(() => {
+            setApplicationId('');
+            setLabel('');
+            reload();
+          });
+        }}
+      >
+        <label>
+          TTN application id
+          <input value={applicationId} onChange={(e) => setApplicationId(e.target.value)} placeholder="farmranger-collars" />
+        </label>
+        <label>
+          Organisation
+          <select value={chosenOrg} onChange={(e) => setOrgId(e.target.value)}>
+            {orgs.map((o) => (
+              <option key={o.id} value={o.id}>
+                {o.name}
+              </option>
+            ))}
+          </select>
+        </label>
+        <label>
+          Label
+          <input value={label} onChange={(e) => setLabel(e.target.value)} placeholder="Collars" />
+        </label>
+        <button className="button-primary" type="submit">
+          Add
+        </button>
+      </form>
+
+      <table className="admin-table">
+        <thead>
+          <tr>
+            <th>Application</th>
+            <th>Organisation</th>
+            <th>Label</th>
+            <th>Uplinks</th>
+            <th>Last uplink</th>
+            <th />
+          </tr>
+        </thead>
+        <tbody>
+          {apps.map((a) => (
+            <tr key={a.applicationId}>
+              <td className="mono">{a.applicationId}</td>
+              <td>
+                <select
+                  value={a.orgId}
+                  onChange={(e) =>
+                    void run(() => api.updateTtnApplication(a.applicationId, { orgId: e.target.value }), 'Moved.').then(reload)
+                  }
+                >
+                  {orgs.map((o) => (
+                    <option key={o.id} value={o.id}>
+                      {o.name}
+                    </option>
+                  ))}
+                </select>
+              </td>
+              <td>
+                <input
+                  defaultValue={a.label}
+                  onBlur={(e) => {
+                    const next = e.target.value.trim();
+                    if (next !== a.label) void run(() => api.updateTtnApplication(a.applicationId, { label: next }), 'Renamed.').then(reload);
+                  }}
+                />
+              </td>
+              <td className="mono">{a.uplinkCount}</td>
+              <td className="mono">{seenLabel(a.lastUplinkAt)}</td>
+              <td>
+                <div className="actions">
+                  <button
+                    className="button-danger"
+                    onClick={() => {
+                      const ok = window.confirm(
+                        `Unmap ${a.applicationId}? Its uplinks will be refused from now on. Readings already stored stay under ${a.deviceImei} in Devices.`,
+                      );
+                      if (ok) void run(() => api.deleteTtnApplication(a.applicationId), `Unmapped ${a.applicationId}.`).then(reload);
+                    }}
+                  >
+                    Unmap
                   </button>
                 </div>
               </td>
@@ -784,8 +913,8 @@ function TagsTab({ orgs, run }: { orgs: OrganisationRow[]; run: Run }): JSX.Elem
           </select>
         </label>
         <label>
-          Add tag IDs (space, comma or newline separated)
-          <textarea value={paste} onChange={(e) => setPaste(e.target.value)} placeholder="3E1E 441F 2D94" />
+          Add tag IDs (space, comma or newline separated; 4-digit frtag2 or 8-digit frtag3)
+          <textarea value={paste} onChange={(e) => setPaste(e.target.value)} placeholder="3E1E 441F 01A2ABCD" />
         </label>
         <button
           className="button-primary"

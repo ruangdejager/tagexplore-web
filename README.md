@@ -41,7 +41,9 @@ Three levels, in this order:
   look at any organisation from the header. Anyone may sign up, but a new
   account sees nothing until an admin places it in an organisation.
 - **Device (IMEI)** — a reader, registered by an admin against one organisation.
-  Everything a device hears is stored against that organisation.
+  Everything a device hears is stored against that organisation. A TTN
+  application is registered the same way, through a virtual reader — see
+  *TTN LoRaWAN ingest*.
 
 `FOUNDING_ADMIN_USERNAME` is promoted to admin on every boot, so there is always
 a way in. It only ever grants, so demoting it later (once a second admin exists)
@@ -52,6 +54,18 @@ difference to gate on until the feature set settles. When there is, it lands as
 another value in `UserRole` rather than as a new concept.
 
 ### Tags
+
+**Tag ids** come in two widths. frtag2 tags keep their 16-bit id, 1–4 hex
+characters as the firmware prints it (`3E1E`). frtag3 widened the radio id to
+32 bits (wafer, lot hash, then the old 16-bit id as the low half), stored as
+exactly 8 hex digits, zero-padded (`01A2ABCD`); a 5–7 digit id typed into the
+whitelist or printed unpadded in a log is padded to 8. The two widths are never
+matched: `01A2ABCD` and `ABCD` are different tags with separate histories,
+because that low half collides between tags cut from the same wafer spot,
+which is why the firmware widened it. An 8-digit id with a zero high half
+(`0000ABCD`) is refused rather than taken as `ABCD`. The reader's FOTA
+progress rows (`F9000000` … `F9F9F9F9`) are recognised by their `F9` lead byte
+and never stored as tags.
 
 A tag enters the system through a device: it appears in the parsed log, and its
 readings are stored immediately. It becomes *visible* only once an admin adds it
@@ -95,6 +109,98 @@ newest stored bracket less the overlap, that fallback read backfills whatever
 the silence cost. An admin can pin either mode in Admin → Devices; a pinned
 `push` device never falls back, so its last-push time is shown in red once it
 passes the grace.
+
+## TTN LoRaWAN ingest
+
+frtag3 tags in LoRaWAN mode skip the mesh and the reader: each collar tag
+sends its own report to The Things Stack (TTN v3, EU868, OTAA, Class A) every
+15 minutes, in the ~100 s before each UTC quarter hour. TTS forwards every
+uplink to `POST /api/ingest/ttn`, and it is stored exactly as a basic-mode
+reading from a mesh campaign would be — same `readings` row, hops/wave/link
+null — so the map, battery history, whitelist and unclaimed-tag queue need
+nothing new. The payload is decoded on the server; no TTS formatter is needed.
+
+**Turning it on.** Set `TTN_WEBHOOK_TOKEN` to a long random secret
+(`node -e "console.log(crypto.randomBytes(32).toString('base64url'))"`). While
+it is blank the endpoint answers 404.
+
+**Mapping an application to an organisation.** An uplink names no reader
+IMEI, so the TTN *application* is what places it. In **Admin → LoRaWAN**, add
+the application id exactly as the TTN console shows it and pick the
+organisation. That creates a virtual reader, `ttn:<application id>`, pinned to
+push, which every uplink from the application is stored against; it shows up
+in Admin → Devices and the device list like any reader (no position, no
+schedule). Moving the mapping to another organisation moves that reader and
+its history with it. Unmapping refuses further uplinks but keeps what was
+stored; delete the `ttn:` device in Admin → Devices to drop the history too.
+An uplink from an unmapped application is refused with a 422 and logged.
+(The same mapping is under `/api/admin/ttn-applications` for scripts.)
+
+**Rounds.** All uplinks that arrive in one quarter hour form one basic-mode
+round, keyed by the boundary at or after their arrival (`09:58:20` and
+`09:59:40` both land on `10:00`). A later uplink in the slot adds its tag to
+that round; the round's arrival time is the slot's first uplink. Discovery
+counts label these rounds `LORAWAN TTN`. A repeat of the same DevEUI and frame
+counter in the same slot is acknowledged and not stored again (TTS
+redelivering a webhook); the slot is part of that key because every reboot
+re-joins and restarts the counter at 0.
+
+**Payload** (FPort 1, big endian; frtag3 `fr_app/Worker/LoRaWan/LoRaWan.h`):
+
+| Bytes | Field | |
+| --- | --- | --- |
+| 0–3 | `deviceId` uint32 | the tag's mesh/LoRa id |
+| 4–5 | `batMv` uint16 | stored as the reading's battery |
+| 6 | flags | bit0 STILL (1 = still → movement state 1), bit1 GPS_VALID |
+| 7 | `fwPatch` uint8 | |
+| 8–11, 12–15 | lat, lon int32 µdeg | only with GPS_VALID (20-byte form) |
+| 16–19 | `gpsAgeS` uint32 | only with GPS_VALID |
+
+Any length but 8 or 20, or a length that disagrees with GPS_VALID, is refused
+as malformed (400). RSSI is the best `rx_metadata[].rssi` across the gateways
+that heard the uplink. The tag id is the full 32-bit `deviceId` as 8 hex
+digits, zero-padded (`01A2ABCD`) — the same string the mesh paths store for
+that tag (see *Tag ids* above).
+
+Responses: 200 for stored, duplicate, or deliberately ignored (join accepts
+and other messages without `uplink_message`, other FPorts) so TTS has nothing
+to retry; 401 for a missing or wrong token; 400 malformed; 422 unmapped
+application. TTS marks a webhook unhealthy after repeated failures and pauses
+it for a while, so a run of 4xx (an unmapped application, say) is worth
+fixing promptly rather than leaving.
+
+**TTN console setup** (eu1 cluster):
+
+1. *Applications → \<your application\> → Integrations → Webhooks → Add
+   webhook → Custom webhook.*
+2. Webhook ID: anything, e.g. `tagexplore`. Webhook format: **JSON**.
+3. Base URL: the deployment's public URL, e.g. `https://<your-domain>`
+   (no trailing path).
+4. Additional headers: `Authorization` = `Bearer <TTN_WEBHOOK_TOKEN>`.
+5. Enabled event types: tick **Uplink message** only, path
+   `/api/ingest/ttn`. Leave every other message type off.
+6. Save, then map the application in Admin → LoRaWAN.
+
+To see decoded values in the TTN console's live data, paste
+[`docs/ttn-uplink-formatter.js`](docs/ttn-uplink-formatter.js) in as the
+application's uplink formatter (*Payload formatters → Uplink → Custom
+Javascript formatter*). It is for viewing only; the server ignores
+`decoded_payload`.
+
+Without hardware, the endpoint can be exercised with a synthetic body:
+
+```sh
+curl -X POST "$BASE/api/ingest/ttn" \
+  -H "Authorization: Bearer $TTN_WEBHOOK_TOKEN" -H 'Content-Type: application/json' \
+  -d '{"end_device_ids":{"device_id":"collar-1","dev_eui":"0080E115000ABCDE",
+       "application_ids":{"application_id":"<your-app-id>"}},
+       "uplink_message":{"f_port":1,"f_cnt":1,"frm_payload":"AaKrzQ+sAgP9+kTwAR/H4AAAAF8=",
+       "rx_metadata":[{"gateway_ids":{"gateway_id":"gw"},"rssi":-87,"snr":7.5}]}}'
+```
+
+That payload is tag `01A2ABCD`, 4012 mV, moving, at −33.93, 18.86 with a 95 s old
+fix; TTN's console can also send the same bytes from *End devices → \<device\>
+→ Messaging → Simulate uplink* once a device is registered.
 
 ## Reader position
 
@@ -327,6 +433,8 @@ manual, per-project step:
    - `BOT_PROVISION_TOKEN` — only if the Telegram bot connects here; set the same
      value on the bot's `WEB_PROVISION_TOKEN`. Leave unset to keep the
      provisioning API off.
+   - `TTN_WEBHOOK_TOKEN` — only if frtag3 tags report over TTN; see
+     *TTN LoRaWAN ingest*. Leave unset to keep `/api/ingest/ttn` off.
 4. **Deploy**, then confirm `/api/health` returns `{"ok":true}` and login
    works with the founding admin.
 

@@ -19,12 +19,14 @@ import type {
   OrganisationRow,
   TagPosition,
   TagSnapshot,
+  TtnApplicationRow,
   UnclaimedTagRow,
   UserPreferences,
   UserRole,
 } from '@tagexplore/core';
 
 export type {
+  TtnApplicationRow,
   AuthUser,
   BatterySeries,
   DeviceIdentityCandidate,
@@ -328,6 +330,26 @@ export const reinferDeviceIdentity = (
 
 export const deleteDevice = (imei: string): Promise<{ ok: true }> =>
   request(`/api/admin/devices/${imei}`, { method: 'DELETE' });
+
+/** TTN (LoRaWAN) applications, each mapped to the organisation its uplinks are stored against. */
+export const fetchTtnApplications = (): Promise<{ applications: TtnApplicationRow[] }> =>
+  request('/api/admin/ttn-applications');
+
+export const createTtnApplication = (
+  applicationId: string,
+  orgId: string,
+  label: string,
+): Promise<{ application: TtnApplicationRow }> =>
+  request('/api/admin/ttn-applications', { method: 'POST', ...json({ applicationId, orgId, label }) });
+
+export const updateTtnApplication = (
+  applicationId: string,
+  patch: { orgId?: string; label?: string },
+): Promise<{ application: TtnApplicationRow }> =>
+  request(`/api/admin/ttn-applications/${encodeURIComponent(applicationId)}`, { method: 'PATCH', ...json(patch) });
+
+export const deleteTtnApplication = (applicationId: string): Promise<{ ok: true }> =>
+  request(`/api/admin/ttn-applications/${encodeURIComponent(applicationId)}`, { method: 'DELETE' });
 
 export const ingestNow = (
   imei: string,

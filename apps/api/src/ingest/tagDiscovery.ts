@@ -49,7 +49,7 @@
  */
 
 import { decode } from 'cbor2';
-import { formatTagId, type TagReading } from '@tagexplore/core';
+import { formatTagId, isFotaPseudoTagId, type TagReading } from '@tagexplore/core';
 import type { Config } from '../config.js';
 import type { ReadingInput, Store } from '../db/index.js';
 import type { LiveBus } from '../events/bus.js';
@@ -139,16 +139,17 @@ export function formatPrimaryVersion(packed: number): string | null {
 }
 
 /**
- * A tag id longer than 4 hex characters is one of the firmware's own
- * pseudo-devices rather than a tag — a FOTA transfer reports a row per chunk
- * with an 8-character progress id. `logParser.parseTagRow` drops those on the
- * scraped path, so they are dropped here too; otherwise the two paths would
- * disagree about a round's tag list.
+ * A record's tag id: the legacy 16-bit form for a value up to `0xFFFF`, the
+ * 8-digit wide form above it (frtag3) — see `formatTagId`. The firmware's FOTA
+ * pseudo-devices (a transfer reports a row per chunk with an `F9xxxxxx`
+ * progress id) are not tags; `logParser.parseTagRow` drops those on the
+ * scraped path, so they are dropped here too, or the two paths would disagree
+ * about a round's tag list.
  */
 function tagIdFrom(value: unknown): string | null {
   if (!isInt(value)) return null;
   const id = formatTagId(value);
-  if (id === null || id.length > 4) return null;
+  if (id === null || isFotaPseudoTagId(id)) return null;
   return id;
 }
 

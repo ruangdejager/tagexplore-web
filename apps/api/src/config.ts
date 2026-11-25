@@ -38,6 +38,14 @@ export interface Config {
   botProvisionToken: string;
 
   /**
+   * Shared secret The Things Stack sends on every webhook call, as
+   * `Authorization: Bearer <token>` (set as a custom header on the webhook in
+   * the TTN console). Blank disables `POST /api/ingest/ttn` entirely — it
+   * answers 404 — so a deployment without LoRaWAN tags exposes nothing extra.
+   */
+  ttnWebhookToken: string;
+
+  /**
    * How far back a brand-new device is backfilled on first ingest. The API is
    * queried a day at a time to keep any single response small.
    */
@@ -181,6 +189,7 @@ export function loadConfig(): Config {
     settingsApiToken: process.env['SETTINGS_API_TOKEN'] ?? '',
 
     botProvisionToken: process.env['BOT_PROVISION_TOKEN'] ?? '',
+    ttnWebhookToken: (process.env['TTN_WEBHOOK_TOKEN'] ?? '').trim(),
 
     backfillDays: num(process.env['BACKFILL_DAYS'], 7),
     pollLookbackHours: num(process.env['POLL_LOOKBACK_HOURS'], 4),

@@ -19,6 +19,7 @@ import { createAuthApi } from './routes/auth.js';
 import { createBotApi, createProvisionApi } from './routes/bot.js';
 import { createPushApi } from './routes/push.js';
 import { createTagDiscoveryApi } from './routes/tagDiscovery.js';
+import { createTtnApi } from './routes/ttn.js';
 
 const config = loadConfig();
 const store = new Store(config.dbPath, config.foundingAdminUsername);
@@ -67,6 +68,10 @@ app.route('/api/provision', createProvisionApi({ store, config }));
 // Unauthenticated by necessity: the firmware's POST path sends no headers at
 // all, so the IMEI in the path is the only identification there is.
 app.route('/api/v2018-02-04/units', createTagDiscoveryApi({ store, config, bus, scheduler }));
+// LoRaWAN ingest: The Things Stack's webhook for frtag3 tags reporting over
+// TTN. Authed by TTN_WEBHOOK_TOKEN and 404 while that is blank. Before the
+// catch-all `/api` for the same reason as the routes above.
+app.route('/api/ingest', createTtnApi({ store, config, bus }));
 // The mobile app's notification settings and server-side alert list.
 app.route('/api/push', createPushApi({ store, notifier }));
 app.route('/api', createApi({ store, config, bus }));

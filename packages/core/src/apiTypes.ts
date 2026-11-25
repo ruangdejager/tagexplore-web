@@ -230,8 +230,31 @@ export interface GeofenceRegion {
  * and a firmware-measured duration against a 15-minute bracket and an
  * inferred one — so which path a round came by is worth showing, not just
  * worth recording.
+ *
+ * `ttn` is a LoRaWAN uplink delivered by The Things Stack's webhook: each
+ * collar tag reports itself, and the round is the 15-minute UTC slot the
+ * uplinks fall in rather than one reader's campaign. Like `cbor` it is pushed
+ * and carries an exact arrival time.
  */
-export type DiscoverySource = 'log' | 'cbor';
+export type DiscoverySource = 'log' | 'cbor' | 'ttn';
+
+/**
+ * A The Things Stack application mapped to an organisation. Every uplink from
+ * that application is stored against `deviceImei`, a virtual reader created
+ * with the mapping (`ttn:<applicationId>`), so the readings, rounds, whitelist
+ * and unclaimed-tag queue all work exactly as they do for a real reader.
+ */
+export interface TtnApplicationRow {
+  applicationId: string;
+  orgId: string;
+  orgName: string | null;
+  deviceImei: string;
+  label: string;
+  createdAt: number;
+  /** Server arrival time of the newest stored uplink, or null before the first one. */
+  lastUplinkAt: number | null;
+  uplinkCount: number;
+}
 
 /** One discovery round's unique-tag count — one row per bracket the org's devices reported at. */
 export interface DiscoveryCountPoint {

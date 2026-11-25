@@ -1,6 +1,6 @@
 import { Hono } from 'hono';
 import { nanoid } from 'nanoid';
-import { parseTagIdList, type IngestMode, type UserRole } from '@tagexplore/core';
+import { normalizeTagId, parseTagIdList, type IngestMode, type UserRole } from '@tagexplore/core';
 import { hashPassword } from '../auth/password.js';
 import { currentUser } from '../auth/session.js';
 import type { Config } from '../config.js';
@@ -9,6 +9,7 @@ import type { LiveBus } from '../events/bus.js';
 import { explainCandidates, inferDeviceIdentities } from '../infer/identity.js';
 import { refreshDeviceFully } from '../ingest/ingest.js';
 import { effectiveIngestMode } from '../ingest/scheduler.js';
+import { isTtnDevice, TTN_APPLICATION_ID_PATTERN, ttnDeviceImei } from '../ingest/ttn.js';
 import { MIN_PASSWORD_LENGTH, USERNAME_PATTERN } from './auth.js';
 
 export interface AdminDeps {
@@ -21,8 +22,12 @@ const VALID_ROLES: readonly UserRole[] = ['client', 'dev', 'admin'];
 const VALID_INGEST_MODES: readonly IngestMode[] = ['auto', 'push', 'scrape'];
 /** An IMEI is 15 digits; anything else is a typo, not a device. */
 const IMEI_PATTERN = /^\d{14,16}$/;
-/** A tag id is 1-4 hex characters — the form both ingest paths store them in. */
-const TAG_ID_PATTERN = /^[0-9A-F]{1,4}$/;
+/**
+ * A radio or carried-tag id is hex: 1-4 digits for a legacy (frtag2) id, or a
+ * wide 32-bit frtag3 id, stored as 8 digits (5-7 are zero-padded) — the forms
+ * every ingest path stores tag ids in. See `normalizeTagId` in core.
+ */
+const HEX_ID_PATTERN = /^[0-9A-F]+$/;
 const UNCLAIMED_WINDOW_MS = 30 * 86_400_000;
 
 /**
@@ -50,8 +55,9 @@ function readIdentityValue(raw: unknown): IdentityEdit | undefined {
   if (typeof raw !== 'string') return undefined;
   const trimmed = raw.trim().toUpperCase();
   if (trimmed === '') return { kind: 'clear' };
-  if (!TAG_ID_PATTERN.test(trimmed)) return { kind: 'error', error: `"${trimmed}" is not a 1-4 character hex id.` };
-  return { kind: 'set', value: trimmed };
+  const id = HEX_ID_PATTERN.test(trimmed) ? normalizeTagId(trimmed) : null;
+  if (id === null) return { kind: 'error', error: `"${trimmed}" is not a 1-4 or 8 digit hex id.` };
+  return { kind: 'set', value: id };
 }
 
 /** Applies one such edit through the store's setter for that field. */
@@ -364,6 +370,9 @@ export function createAdminApi(deps: AdminDeps): Hono<Env> {
   api.post('/devices/:imei/ingest', async (c) => {
     const imei = c.req.param('imei');
     if (!deps.store.getDevice(imei)) return c.json({ error: 'No device with that IMEI.' }, 404);
+    if (isTtnDevice(imei)) {
+      return c.json({ error: 'A TTN application has no log or position to read; its data arrives by webhook.' }, 400);
+    }
     try {
       const result = await refreshDeviceFully(deps.store, deps.config, imei, new Date(), deps.bus);
       return c.json({ result: { ...result, from: result.from.toISOString(), to: result.to.toISOString() } });
@@ -376,6 +385,59 @@ export function createAdminApi(deps: AdminDeps): Hono<Env> {
     const imei = c.req.query('imei');
     const limit = Math.min(200, Number(c.req.query('limit') ?? 50) || 50);
     return c.json({ runs: deps.store.listIngestRuns(limit, imei) });
+  });
+
+  // --- TTN LoRaWAN applications ---------------------------------------------
+  //
+  // A TTN application is registered against an organisation the way a reader
+  // is: every uplink from it is stored against that organisation, through the
+  // virtual reader `ttn:<applicationId>` the mapping creates. See
+  // `ttn_applications` in the store and README "TTN LoRaWAN ingest".
+
+  api.get('/ttn-applications', (c) => c.json({ applications: deps.store.listTtnApplications() }));
+
+  api.post('/ttn-applications', async (c) => {
+    const body = (await c.req.json().catch(() => ({}))) as Record<string, unknown>;
+    const applicationId = typeof body['applicationId'] === 'string' ? body['applicationId'].trim() : '';
+    const orgId = typeof body['orgId'] === 'string' ? body['orgId'] : '';
+    const label = typeof body['label'] === 'string' ? body['label'].trim() : '';
+
+    if (!TTN_APPLICATION_ID_PATTERN.test(applicationId)) {
+      return c.json(
+        { error: 'A TTN application id is 3-36 lowercase letters, digits and single dashes, as shown in the TTN console.' },
+        400,
+      );
+    }
+    if (!deps.store.getOrg(orgId)) return c.json({ error: 'No organisation with that id.' }, 404);
+    if (deps.store.getTtnApplication(applicationId)) {
+      return c.json({ error: 'That TTN application is already mapped.' }, 409);
+    }
+
+    deps.store.createTtnApplication(applicationId, ttnDeviceImei(applicationId), orgId, label || `TTN ${applicationId}`);
+    return c.json({ application: deps.store.getTtnApplication(applicationId) }, 201);
+  });
+
+  api.patch('/ttn-applications/:applicationId', async (c) => {
+    const applicationId = c.req.param('applicationId');
+    if (!deps.store.getTtnApplication(applicationId)) return c.json({ error: 'No TTN application with that id.' }, 404);
+
+    const body = (await c.req.json().catch(() => ({}))) as Record<string, unknown>;
+    const patch: { orgId?: string; label?: string } = {};
+    if (typeof body['label'] === 'string') patch.label = body['label'].trim();
+    if (typeof body['orgId'] === 'string') {
+      if (!deps.store.getOrg(body['orgId'])) return c.json({ error: 'No organisation with that id.' }, 404);
+      patch.orgId = body['orgId'];
+    }
+    deps.store.updateTtnApplication(applicationId, patch);
+    return c.json({ application: deps.store.getTtnApplication(applicationId) });
+  });
+
+  /** Unmaps it; the virtual reader and its history stay (see `Store.deleteTtnApplication`). */
+  api.delete('/ttn-applications/:applicationId', (c) => {
+    const applicationId = c.req.param('applicationId');
+    if (!deps.store.getTtnApplication(applicationId)) return c.json({ error: 'No TTN application with that id.' }, 404);
+    deps.store.deleteTtnApplication(applicationId);
+    return c.json({ ok: true });
   });
 
   // --- Tag whitelist -------------------------------------------------------

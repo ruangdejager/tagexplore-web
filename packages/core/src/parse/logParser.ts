@@ -32,6 +32,7 @@
  * the device failed to log a discovery round.
  */
 
+import { isFotaPseudoTagId, normalizeTagId } from '../domain/tagId.js';
 import { MONTHS, MONTH_NAMES } from '../time.js';
 import type { DiscoveryBlock, TagReading } from '../types.js';
 
@@ -130,17 +131,20 @@ function parseTagRow(rowParts: string[], columnMap: ColumnMap): TagReading | nul
   };
 
   const id0 = field('id');
-  const id = id0 === undefined ? undefined : sanitizeTagId(id0).toUpperCase();
+  const rawId = id0 === undefined ? undefined : sanitizeTagId(id0).toUpperCase();
   const battery = parseFloat(field('battery') ?? '');
   const rssi = parseFloat(field('rssi') ?? '');
   // Guards against stray non-tag rows (e.g. a header line the mode-detection above
   // missed) — every real tag row has an id plus valid battery/RSSI readings.
-  if (!id || Number.isNaN(battery) || Number.isNaN(rssi)) return null;
-  // A real tag ID is at most 4 hex chars. Longer IDs are the firmware's own
-  // pseudo-devices, not tags — a FOTA transfer logs a one-row "discovery" per chunk
-  // with an 8-char progress ID (F9000000, F9000004, ... F9F9F9F9). Dropping them here
-  // keeps them out of counts, charts and the missing-tag list.
-  if (id.length > 4) return null;
+  if (!rawId || Number.isNaN(battery) || Number.isNaN(rssi)) return null;
+  // A legacy (frtag2) id is 1-4 characters and is kept exactly as printed. A
+  // longer one must be a wide frtag3 id — 32-bit hex, padded to 8 digits since
+  // `%X` drops leading zeros — or it is not a tag. The reader's own FOTA
+  // pseudo-devices are 8 digits too (a transfer logs a one-row "discovery" per
+  // chunk: F9000000, F9000004, ... F9F9F9F9); dropping them here keeps them
+  // out of counts, charts and the missing-tag list.
+  const id = rawId.length <= 4 ? rawId : normalizeTagId(rawId);
+  if (id === null || isFotaPseudoTagId(id)) return null;
 
   const toIntOrNull = (name: TagField): number | null => {
     const raw = field(name);
@@ -160,7 +164,10 @@ function parseTagRow(rowParts: string[], columnMap: ColumnMap): TagReading | nul
   // right alongside the column being absent entirely.
   const linkRaw = field('linkId');
   const linkCleaned = linkRaw === undefined ? '' : sanitizeTagId(linkRaw).toUpperCase();
-  const linkId = linkCleaned === '' || linkCleaned === '0' ? null : linkCleaned;
+  // A wide id is padded to the same 8 digits the tag itself is stored under,
+  // so a link line can find its node; anything else is kept as printed.
+  const linkWide = linkCleaned.length > 4 ? normalizeTagId(linkCleaned) : null;
+  const linkId = linkCleaned === '' || linkCleaned === '0' ? null : (linkWide ?? linkCleaned);
 
   return {
     id,

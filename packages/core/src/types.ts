@@ -1,6 +1,9 @@
 /** One tag's readings inside a single discovery block, as parsed off a device's log. */
 export interface TagReading {
-  /** 1-4 printable-ASCII characters, uppercased. */
+  /**
+   * 1-4 printable-ASCII characters (legacy frtag2 16-bit id) or exactly 8 hex
+   * digits (frtag3 32-bit id), uppercased — see `domain/tagId.ts`.
+   */
   id: string;
   /** Mesh hops back to the reading device. Only present in "advanced" mode logs. */
   hops: number | null;

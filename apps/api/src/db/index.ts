@@ -25,6 +25,7 @@ import type {
   OrganisationRow,
   TagPosition,
   TagSnapshot,
+  TtnApplicationRow,
   UnclaimedTagRow,
   UserRole,
 } from '@tagexplore/core';
@@ -195,7 +196,8 @@ CREATE TABLE IF NOT EXISTS device_identity_candidates (
   device_imei    TEXT NOT NULL REFERENCES devices(imei) ON DELETE CASCADE,
   -- 'radio' | 'carried'
   kind           TEXT NOT NULL,
-  -- A tag id, in the same 1-4 hex-character form readings are stored as.
+  -- A tag id, in the same form readings are stored as: 1-4 hex characters
+  -- (legacy 16-bit id) or 8 zero-padded hex digits (frtag3 32-bit id).
   value          TEXT NOT NULL,
   exact          INTEGER NOT NULL DEFAULT 0,
   -- Distinct discovery rounds this candidate was supported by.
@@ -320,6 +322,43 @@ CREATE TABLE IF NOT EXISTS tag_discovery_posts (
 );
 
 CREATE INDEX IF NOT EXISTS tag_discovery_posts_received ON tag_discovery_posts(received_at DESC);
+
+-- A The Things Stack (TTN v3) application whose LoRaWAN uplinks belong to one
+-- organisation. An uplink names no reader IMEI -- each collar tag reports
+-- itself over the network -- so the mapping owns a virtual reader,
+-- 'ttn:<application_id>', created alongside it. Readings and rounds are stored
+-- against that device exactly as against a real reader, which is what keeps
+-- the map, battery history, whitelist and unclaimed-tag queue working
+-- unchanged. The organisation is the device's own org_id, never a second copy
+-- here, so moving a mapping to another organisation is moving its device.
+CREATE TABLE IF NOT EXISTS ttn_applications (
+  application_id  TEXT PRIMARY KEY,
+  device_imei     TEXT NOT NULL UNIQUE REFERENCES devices(imei) ON DELETE CASCADE,
+  label           TEXT NOT NULL DEFAULT '',
+  created_at      INTEGER NOT NULL
+);
+
+-- One receipt per stored LoRaWAN uplink: the dedupe for a webhook delivered
+-- twice. The key is the frame counter *within a slot* rather than the counter
+-- alone, because an OTAA rejoin resets f_cnt to 0 and a counter seen days ago
+-- is a new uplink, not a repeat; a genuine repeat carries the same
+-- received_at and so lands in the same slot.
+CREATE TABLE IF NOT EXISTS ttn_uplinks (
+  dev_eui         TEXT NOT NULL,
+  f_cnt           INTEGER NOT NULL,
+  bracket_at      INTEGER NOT NULL,
+  application_id  TEXT NOT NULL,
+  device_id       TEXT NOT NULL,
+  device_imei     TEXT NOT NULL,
+  tag_id          TEXT NOT NULL,
+  received_at     INTEGER NOT NULL,
+  rssi            INTEGER,
+  gateway_count   INTEGER NOT NULL,
+  payload_hex     TEXT NOT NULL,
+  PRIMARY KEY (dev_eui, f_cnt, bracket_at)
+);
+
+CREATE INDEX IF NOT EXISTS ttn_uplinks_device ON ttn_uplinks(device_imei, received_at DESC);
 
 CREATE TABLE IF NOT EXISTS ingest_runs (
   id               INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -521,6 +560,21 @@ export interface TagDiscoveryPostRow {
   byteCount: number;
 }
 
+/** One decoded LoRaWAN uplink, ready to be written — see `Store.writeTtnUplink`. */
+export interface TtnUplinkInput {
+  applicationId: string;
+  /** TTN's own end-device id — the name it was registered under in the console. */
+  deviceId: string;
+  /** Upper-case hex, as TTN reports it. */
+  devEui: string;
+  fCnt: number;
+  receivedAt: number;
+  gatewayCount: number;
+  payloadHex: string;
+  /** `bracketAt` is the slot, `deviceImei` the application's virtual reader. */
+  reading: ReadingInput;
+}
+
 /** A raw `readings` row, snake_case as SQLite returns it — what the bot API ships. */
 export interface BotReadingRow {
   bracket_at: number;
@@ -715,13 +769,47 @@ function migrateDeviceIdentity(db: DatabaseSyncType): void {
   db.exec("UPDATE devices SET radio_id_source = 'manual' WHERE radio_id IS NOT NULL AND radio_id_source IS NULL");
 }
 
+/**
+ * Zero-pads every stored wide (32-bit) id to the 8 digits it is now always
+ * written as (`formatTagId`, `normalizeTagId` in core).
+ *
+ * Before tag ids were widened, a value above `0xFFFF` was rendered unpadded
+ * (`A1B2C3`, `1A2ABCD`). Readings never held one — every ingest path dropped
+ * an id longer than 4 characters — but the columns that took an id straight
+ * from the firmware did: a pushed campaign's primary as a radio-id candidate
+ * (and so possibly `devices.radio_id`), and a tag's link id. Left unpadded
+ * they would never match the same tag's padded id again. Only 5-7 character
+ * all-hex values are touched, so a legacy 1-4 character id cannot be.
+ *
+ * One-shot, flagged in `app_settings`, because it scans the readings table.
+ */
+function migrateWideTagIds(db: DatabaseSyncType): void {
+  const done = db.prepare("SELECT value FROM app_settings WHERE key = 'wideTagIdsPadded'").get();
+  if (done) return;
+  const unpadded = (column: string): string =>
+    `length(${column}) BETWEEN 5 AND 7 AND ${column} NOT GLOB '*[^0-9A-F]*'`;
+  const pad = (column: string): string => `substr('00000000' || ${column}, -8)`;
+  db.exec('BEGIN');
+  try {
+    db.exec(`UPDATE readings SET link_id = ${pad('link_id')} WHERE ${unpadded('link_id')}`);
+    db.exec(`UPDATE devices SET radio_id = ${pad('radio_id')} WHERE ${unpadded('radio_id')}`);
+    db.exec(`UPDATE devices SET carried_tag_id = ${pad('carried_tag_id')} WHERE ${unpadded('carried_tag_id')}`);
+    db.exec(`UPDATE OR IGNORE device_identity_candidates SET value = ${pad('value')} WHERE ${unpadded('value')}`);
+    db.prepare("INSERT INTO app_settings (key, value) VALUES ('wideTagIdsPadded', ?)").run(String(Date.now()));
+    db.exec('COMMIT');
+  } catch (err) {
+    db.exec('ROLLBACK');
+    throw err;
+  }
+}
+
 function toBool(value: unknown): boolean {
   return Number(value) === 1;
 }
 
-/** Anything other than the one value the push path writes is the scraped path. */
+/** Anything other than the values the two push paths write is the scraped path. */
 function asDiscoverySource(value: unknown): DiscoverySource {
-  return value === 'cbor' ? 'cbor' : 'log';
+  return value === 'cbor' || value === 'ttn' ? value : 'log';
 }
 
 /** Anything unrecognised falls back to `'auto'`, the column's own default. */
@@ -822,6 +910,7 @@ export class Store {
     migrateOrgHiddenTags(this.db);
     migrateIngestSource(this.db);
     migrateAlertHistoryPosition(this.db);
+    migrateWideTagIds(this.db);
     bootstrapFoundingAdmin(this.db, foundingAdminUsername);
   }
 
@@ -1803,6 +1892,202 @@ export class Store {
     }));
   }
 
+  // --- TTN LoRaWAN applications --------------------------------------------
+
+  private static readonly TTN_APP_SELECT = `
+    SELECT a.application_id, a.device_imei, a.label, a.created_at,
+           d.org_id, o.name AS org_name,
+           (SELECT MAX(u.received_at) FROM ttn_uplinks u WHERE u.device_imei = a.device_imei) AS last_uplink_at,
+           (SELECT COUNT(*) FROM ttn_uplinks u WHERE u.device_imei = a.device_imei) AS uplink_count
+      FROM ttn_applications a
+      JOIN devices d ON d.imei = a.device_imei
+      LEFT JOIN organisations o ON o.id = d.org_id`;
+
+  private static toTtnApplicationRow(r: {
+    application_id: string;
+    device_imei: string;
+    label: string;
+    created_at: number;
+    org_id: string;
+    org_name: string | null;
+    last_uplink_at: number | null;
+    uplink_count: number;
+  }): TtnApplicationRow {
+    return {
+      applicationId: r.application_id,
+      orgId: r.org_id,
+      orgName: r.org_name,
+      deviceImei: r.device_imei,
+      label: r.label,
+      createdAt: r.created_at,
+      lastUplinkAt: r.last_uplink_at,
+      uplinkCount: Number(r.uplink_count),
+    };
+  }
+
+  /**
+   * Maps a TTN application to an organisation, creating (or reclaiming) its
+   * virtual reader `deviceImei` in the same transaction. The device is pinned
+   * to `push`: there is no syslog behind it to scrape.
+   *
+   * Reclaiming is what makes delete-then-re-add lossless: removing a mapping
+   * leaves its device and history in place (see `deleteTtnApplication`), and
+   * mapping the same application again picks that device back up, moved to
+   * whichever organisation it is now mapped to.
+   */
+  createTtnApplication(applicationId: string, deviceImei: string, orgId: string, label: string): void {
+    const now = Date.now();
+    this.db.exec('BEGIN');
+    try {
+      const existing = this.db.prepare('SELECT imei FROM devices WHERE imei = ?').get(deviceImei);
+      if (existing) {
+        this.db
+          .prepare("UPDATE devices SET org_id = ?, label = ?, ingest_mode = 'push' WHERE imei = ?")
+          .run(orgId, label, deviceImei);
+      } else {
+        this.db
+          .prepare("INSERT INTO devices (imei, org_id, label, ingest_mode, created_at) VALUES (?, ?, ?, 'push', ?)")
+          .run(deviceImei, orgId, label, now);
+      }
+      this.db
+        .prepare('INSERT INTO ttn_applications (application_id, device_imei, label, created_at) VALUES (?, ?, ?, ?)')
+        .run(applicationId, deviceImei, label, now);
+      this.db.exec('COMMIT');
+    } catch (err) {
+      this.db.exec('ROLLBACK');
+      throw err;
+    }
+  }
+
+  getTtnApplication(applicationId: string): TtnApplicationRow | null {
+    const row = this.db.prepare(`${Store.TTN_APP_SELECT} WHERE a.application_id = ?`).get(applicationId) as
+      | Parameters<typeof Store.toTtnApplicationRow>[0]
+      | undefined;
+    return row ? Store.toTtnApplicationRow(row) : null;
+  }
+
+  listTtnApplications(): TtnApplicationRow[] {
+    const rows = this.db
+      .prepare(`${Store.TTN_APP_SELECT} ORDER BY o.name COLLATE NOCASE ASC, a.application_id ASC`)
+      .all() as Array<Parameters<typeof Store.toTtnApplicationRow>[0]>;
+    return rows.map(Store.toTtnApplicationRow);
+  }
+
+  /** The label is written to both rows so the virtual reader reads the same in the device list. */
+  updateTtnApplication(applicationId: string, patch: { orgId?: string; label?: string }): void {
+    const app = this.getTtnApplication(applicationId);
+    if (!app) return;
+    this.db.exec('BEGIN');
+    try {
+      if (patch.label !== undefined) {
+        this.db.prepare('UPDATE ttn_applications SET label = ? WHERE application_id = ?').run(patch.label, applicationId);
+        this.db.prepare('UPDATE devices SET label = ? WHERE imei = ?').run(patch.label, app.deviceImei);
+      }
+      if (patch.orgId !== undefined) {
+        this.db.prepare('UPDATE devices SET org_id = ? WHERE imei = ?').run(patch.orgId, app.deviceImei);
+      }
+      this.db.exec('COMMIT');
+    } catch (err) {
+      this.db.exec('ROLLBACK');
+      throw err;
+    }
+  }
+
+  /**
+   * Unmaps the application, so its uplinks are refused from then on. The
+   * virtual reader and everything stored against it stay, the same way
+   * removing a tag from a whitelist drops the claim and not the readings;
+   * deleting that device in Admin → Devices is what removes the history.
+   */
+  deleteTtnApplication(applicationId: string): void {
+    this.db.prepare('DELETE FROM ttn_applications WHERE application_id = ?').run(applicationId);
+  }
+
+  /**
+   * Stores one decoded LoRaWAN uplink — receipt, reading and the slot's round —
+   * in one transaction.
+   *
+   * The receipt is the dedupe, keyed `(dev_eui, f_cnt, bracket_at)` (see the
+   * table for why the slot is part of it). A repeat writes nothing at all.
+   *
+   * There is one round per virtual reader per slot, shared by every tag that
+   * uplinked into it: the first uplink creates it and each later one recounts
+   * its tags. `received_at` keeps the *earliest* arrival, which is what the
+   * count history shows as the moment the slot's data began to land.
+   */
+  writeTtnUplink(input: TtnUplinkInput): { duplicate: boolean; newRound: boolean; tagCount: number } {
+    const receiptStmt = this.db.prepare(
+      `INSERT INTO ttn_uplinks
+         (dev_eui, f_cnt, bracket_at, application_id, device_id, device_imei, tag_id, received_at, rssi, gateway_count, payload_hex)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+       ON CONFLICT (dev_eui, f_cnt, bracket_at) DO NOTHING`,
+    );
+    const readingStmt = this.db.prepare(
+      `INSERT OR REPLACE INTO readings
+       (bracket_at, device_imei, tag_id, battery_mv, rssi, hops, wave_count, movement_state, lat, lon, has_gps, fw_patch, gps_age_s, link_id, source)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    );
+    const roundExistsStmt = this.db.prepare('SELECT 1 FROM rounds WHERE bracket_at = ? AND device_imei = ?');
+    const roundStmt = this.db.prepare(
+      `INSERT INTO rounds
+         (bracket_at, device_imei, tag_count, duration_seconds, unit_battery_mv, reader_fw, timed_out, source, received_at)
+       VALUES (?, ?, (SELECT COUNT(*) FROM readings WHERE bracket_at = ? AND device_imei = ?), NULL, NULL, NULL, 0, 'ttn', ?)
+       ON CONFLICT (bracket_at, device_imei) DO UPDATE SET
+         tag_count   = excluded.tag_count,
+         source      = 'ttn',
+         received_at = MIN(COALESCE(rounds.received_at, excluded.received_at), excluded.received_at)`,
+    );
+    const countStmt = this.db.prepare('SELECT tag_count FROM rounds WHERE bracket_at = ? AND device_imei = ?');
+
+    const r = input.reading;
+    this.db.exec('BEGIN');
+    try {
+      const inserted = receiptStmt.run(
+        input.devEui,
+        input.fCnt,
+        r.bracketAt,
+        input.applicationId,
+        input.deviceId,
+        r.deviceImei,
+        r.tagId,
+        input.receivedAt,
+        r.rssi,
+        input.gatewayCount,
+        input.payloadHex,
+      );
+      if (Number(inserted.changes) === 0) {
+        this.db.exec('COMMIT');
+        return { duplicate: true, newRound: false, tagCount: 0 };
+      }
+
+      const newRound = roundExistsStmt.get(r.bracketAt, r.deviceImei) === undefined;
+      readingStmt.run(
+        r.bracketAt,
+        r.deviceImei,
+        r.tagId,
+        r.batteryMv,
+        r.rssi,
+        r.hops,
+        r.waveCount,
+        r.movementState,
+        r.lat,
+        r.lon,
+        r.hasGps ? 1 : 0,
+        r.fwPatch,
+        r.gpsAgeSeconds,
+        r.linkId,
+        r.source,
+      );
+      roundStmt.run(r.bracketAt, r.deviceImei, r.bracketAt, r.deviceImei, input.receivedAt);
+      const count = countStmt.get(r.bracketAt, r.deviceImei) as { tag_count: number };
+      this.db.exec('COMMIT');
+      return { duplicate: false, newRound, tagCount: Number(count.tag_count) };
+    } catch (err) {
+      this.db.exec('ROLLBACK');
+      throw err;
+    }
+  }
+
   // --- Readings ------------------------------------------------------------
 
   /**
@@ -2227,7 +2512,7 @@ export class Store {
       `(SELECT ${aggregate} FROM rounds ro
           JOIN devices d2 ON d2.imei = ro.device_imei
          WHERE d2.org_id = :org AND ro.bracket_at = r.bracket_at
-           AND ro.source ${pushed ? '=' : '<>'} 'cbor'
+           AND ro.source ${pushed ? '<>' : '='} 'log'
            ${filterRounds.sql})`;
     // The bracket list is a union of the two tables so that a round with no
     // readings still gets a row; the count is then a left join back to the
@@ -2266,7 +2551,8 @@ export class Store {
                   ${roundAgg('MAX(ro.duration_seconds)', false)}
                 ) AS duration_seconds,
                 ${roundAgg('MIN(ro.received_at)', true)} AS received_at,
-                ${roundAgg('COUNT(*)', true)} AS pushed_rounds
+                ${roundAgg('COUNT(*)', true)} AS pushed_rounds,
+                ${roundAgg('MIN(ro.source)', true)} AS pushed_source
            FROM r
           ORDER BY r.bracket_at DESC`,
       )
@@ -2285,13 +2571,16 @@ export class Store {
       duration_seconds: number | null;
       received_at: number | null;
       pushed_rounds: number | null;
+      pushed_source: string | null;
     }>;
     return rows.map((r) => ({
       bracketAt: r.bracket_at,
       count: r.count,
       durationSeconds: r.duration_seconds,
       receivedAt: r.received_at,
-      source: Number(r.pushed_rounds ?? 0) > 0 ? 'cbor' : 'log',
+      // 'cbor' sorts before 'ttn', so a bracket both a CBOR reader and the
+      // LoRaWAN network reported at is labelled by the reader's campaign.
+      source: Number(r.pushed_rounds ?? 0) > 0 ? asDiscoverySource(r.pushed_source) : 'log',
     }));
   }
 

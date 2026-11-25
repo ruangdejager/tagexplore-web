@@ -60,7 +60,7 @@ describe('decodeTagDiscovery', () => {
 
     const { campaign } = result;
     expect(campaign.primaryDeviceId).toBe(PRIMARY_DEVICE_ID);
-    expect(campaign.primaryTagId).toBe('A1B2C3');
+    expect(campaign.primaryTagId).toBe('00A1B2C3');
     expect(campaign.primaryVersion).toBe(20400);
     expect(campaign.sessionUtc).toBe(SESSION_UTC);
     expect(campaign.mode).toBe(0);
