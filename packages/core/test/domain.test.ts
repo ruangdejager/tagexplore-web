@@ -5,6 +5,8 @@ import {
   epochToJhb,
   formatAge,
   formatMinuteOfDay,
+  gpsFixBand,
+  latestDiscoveryTagIds,
   jhbMidnightMsDaysAgo,
   parseMinuteOfDay,
   parseTagIdList,
@@ -36,6 +38,31 @@ describe('positionAge', () => {
     expect(positionAge(now - 20 * 3_600_000, now)).toBe('stale');
     expect(positionAge(now - 30 * 3_600_000, now)).toBe('old');
     expect(positionAge(null, now)).toBe('none');
+  });
+});
+
+describe('latestDiscoveryTagIds', () => {
+  const now = Date.parse('2026-11-27T12:00:00Z');
+  const slot = (minutesAgo: number): number => now - minutesAgo * 60_000;
+  // Each LoRaWAN tag reports on its own schedule, so no two share a round.
+  const snaps = [
+    { tagId: 'A', lastSeenAt: slot(15), fixAt: slot(15), gpsAgeSeconds: 40 },
+    { tagId: 'B', lastSeenAt: slot(45), fixAt: slot(45), gpsAgeSeconds: null },
+    { tagId: 'C', lastSeenAt: slot(30), fixAt: slot(90), gpsAgeSeconds: 40 },
+    { tagId: 'D', lastSeenAt: slot(30), fixAt: slot(30), gpsAgeSeconds: 6 * 3600 },
+  ];
+
+  it("counts a LoRaWAN tag's fix as latest when its own newest uplink carried a fresh one", () => {
+    const ids = latestDiscoveryTagIds(snaps, true, now);
+    expect([...ids].sort()).toEqual(['A', 'B']);
+    expect(gpsFixBand(snaps[1]!, ids, now)).toBe('latest');
+    // The newest uplink had no fix; and a resent position hours old is not this uplink's.
+    expect(gpsFixBand(snaps[2]!, ids, now)).toBe('under4h');
+    expect(gpsFixBand(snaps[3]!, ids, now)).toBe('under4h');
+  });
+
+  it('keeps the shared newest round for a mesh organisation', () => {
+    expect([...latestDiscoveryTagIds(snaps, false, now)]).toEqual(['A']);
   });
 });
 

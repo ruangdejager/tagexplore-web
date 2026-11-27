@@ -1,3 +1,4 @@
+import { useEffect, useState } from 'react';
 import {
   AGE_LABEL,
   BATTERY_LABEL,
@@ -8,9 +9,11 @@ import {
   positionAge,
   shortDeviceId,
   type DeviceRow,
+  type GatewayReception,
   type TagAlert,
   type TagSnapshot,
 } from '@tagexplore/core';
+import * as api from '../api.js';
 import { alertText } from '../format.js';
 import type { TagRow } from '../useOrgData.js';
 import { Sheet } from './Sheet.js';
@@ -28,6 +31,7 @@ function timestamp(ms: number): string {
  * the live reading while the map is showing a past round.
  */
 export function TagSheet(props: {
+  orgId: string;
   tagId: string;
   row: TagRow | null;
   snap?: TagSnapshot | undefined;
@@ -41,6 +45,23 @@ export function TagSheet(props: {
   const now = props.snap ? props.snap.lastSeenAt : Date.now();
   const realNow = Date.now();
   const historic = props.snap !== undefined;
+
+  // A LoRaWAN tag's newest uplink and the gateways that heard it. Only for
+  // the live card: a past round's card would otherwise list today's gateways.
+  const [gateways, setGateways] = useState<GatewayReception[]>([]);
+  const viaTtn = tag?.sourceDeviceImei.startsWith('ttn:') === true;
+  useEffect(() => {
+    setGateways([]);
+    if (historic || !viaTtn) return;
+    let cancelled = false;
+    api
+      .fetchTagGateways(props.orgId, props.tagId)
+      .then((res) => !cancelled && setGateways(res.receptions))
+      .catch(() => undefined);
+    return () => {
+      cancelled = true;
+    };
+  }, [props.orgId, props.tagId, historic, viaTtn, tag?.lastSeenAt]);
 
   return (
     <Sheet onClose={props.onClose} label={`Tag ${props.tagId}`}>
@@ -61,7 +82,7 @@ export function TagSheet(props: {
       ) : (
         <>
           {!historic && row?.alert?.kind === 'still' && <StillFacts alert={row.alert} now={realNow} />}
-          <TagFacts tag={tag} devices={props.devices} now={historic ? now : realNow} />
+          <TagFacts tag={tag} devices={props.devices} now={historic ? now : realNow} gateways={gateways} />
         </>
       )}
 
@@ -98,7 +119,17 @@ function StillFacts({ alert, now }: { alert: TagAlert; now: number }): JSX.Eleme
   );
 }
 
-function TagFacts({ tag, devices, now }: { tag: TagSnapshot; devices: DeviceRow[]; now: number }): JSX.Element {
+function TagFacts({
+  tag,
+  devices,
+  now,
+  gateways,
+}: {
+  tag: TagSnapshot;
+  devices: DeviceRow[];
+  now: number;
+  gateways: GatewayReception[];
+}): JSX.Element {
   const device = devices.find((d) => d.imei === tag.sourceDeviceImei);
   const level = batteryLevel(tag.batteryMv);
   const pct = batteryPercent(tag.batteryMv);
@@ -124,7 +155,21 @@ function TagFacts({ tag, devices, now }: { tag: TagSnapshot; devices: DeviceRow[
   if (tag.hops !== null) rows.push(['Hops', `${tag.hops}${tag.waveCount !== null ? ` · wave ${tag.waveCount}` : ''}`]);
   if (tag.movementState !== null) rows.push(['Movement', MOVEMENT[tag.movementState] ?? String(tag.movementState)]);
   if (tag.fwVersionPatch !== null) rows.push(['Firmware', `patch ${tag.fwVersionPatch}`]);
-  rows.push(['Heard by', device?.label || shortDeviceId(tag.sourceDeviceImei)]);
+  if (gateways.length > 0) {
+    rows.push([
+      'Gateways',
+      <span className="gateway-list">
+        {gateways.map((g) => (
+          <span key={g.gatewayId}>
+            {g.name ?? g.gatewayId}
+            {g.rssi !== null && <span className="mono small">{`${Math.round(g.rssi)} dBm${g.snr !== null ? ` · SNR ${g.snr}` : ''}`}</span>}
+          </span>
+        ))}
+      </span>,
+    ]);
+  } else {
+    rows.push(['Heard by', device?.label || shortDeviceId(tag.sourceDeviceImei)]);
+  }
   rows.push(['Rounds', `${tag.readingCount} in window`]);
   rows.push(['Reported', <span className="mono small">{timestamp(tag.lastSeenAt)}</span>]);
 

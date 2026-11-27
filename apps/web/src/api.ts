@@ -20,6 +20,8 @@ import type {
   ModeMismatchRow,
   PublicGateway,
   LinkReading,
+  LoRaWanUplinkRow,
+  TagGatewayLink,
   OrgAccessRequestRow,
   OrgTagRow,
   OrganisationRow,
@@ -245,8 +247,14 @@ export const fetchGeofences = (orgId: string | null): Promise<{ geofences: Geofe
 /** The organisation's discovery mode, and what was refused for being in the other one. */
 export const fetchDiscoveryMode = (
   orgId: string | null,
-): Promise<{ mode: DiscoveryMode | null; mismatches: ModeMismatchRow[]; lorawan: boolean; publicGateways: boolean }> =>
-  request(scoped('/api/discovery-mode', orgId));
+): Promise<{
+  mode: DiscoveryMode | null;
+  mismatches: ModeMismatchRow[];
+  lorawan: boolean;
+  publicGateways: boolean;
+  /** Tags report over TTN one uplink at a time. */
+  ttn: boolean;
+}> => request(scoped('/api/discovery-mode', orgId));
 
 /** Public LoRaWAN gateways (Packet Broker) within `radiusM` of a point — what the map is showing. */
 export const fetchPublicGateways = (
@@ -264,6 +272,14 @@ export const fetchGateways = (orgId: string | null, days = 7): Promise<{ gateway
 /** The gateways that heard one tag's newest LoRaWAN uplink. */
 export const fetchTagGateways = (orgId: string | null, tagId: string): Promise<{ receptions: GatewayReception[] }> =>
   request(scoped('/api/tag-gateways', orgId, { tagId }));
+
+/** For each tag, the gateways that heard its newest uplink up to `at` (default now) — LoRaWAN link view. */
+export const fetchTagGatewayLinks = (orgId: string | null, at?: number): Promise<{ links: TagGatewayLink[] }> =>
+  request(scoped('/api/tag-gateway-links', orgId, at === undefined ? {} : { at }));
+
+/** LoRaWAN uplinks one by one, newest first; `before` (a `receivedAt`) pages back. */
+export const fetchLoRaWanUplinks = (orgId: string | null, limit = 50, before?: number): Promise<{ uplinks: LoRaWanUplinkRow[] }> =>
+  request(scoped('/api/lorawan-uplinks', orgId, before === undefined ? { limit } : { limit, before }));
 
 /**
  * The live stream's URL. `EventSource` is given a URL rather than going

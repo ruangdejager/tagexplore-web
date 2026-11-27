@@ -384,6 +384,10 @@ export function createApi(deps: ApiDeps): Hono<Env> {
       mode: deps.store.getOrgDiscoveryMode(orgId),
       mismatches: deps.store.listModeMismatches(orgId),
       lorawan: deps.store.isLoRaWanOrg(orgId),
+      // Tags reporting over TTN one uplink at a time, rather than in shared
+      // discovery rounds: the apps list their uplinks ungrouped and draw link
+      // view to the gateways.
+      ttn: deps.store.hasTtnApplication(orgId),
       publicGateways: deps.publicGateways !== undefined && deps.store.isLoRaWanOrg(orgId),
     });
   });
@@ -431,6 +435,32 @@ export function createApi(deps: ApiDeps): Hono<Env> {
     const tagId = c.req.query('tagId');
     if (!tagId) return c.json({ error: '`tagId` is required.' }, 400);
     return c.json({ receptions: deps.store.listTagGatewayReceptions(c.get('orgId'), tagId.toUpperCase()) });
+  });
+
+  /**
+   * For each tag, the gateways that heard its newest uplink in the week up to
+   * `at` (epoch ms, default now) — link view's lines in a LoRaWAN organisation.
+   */
+  api.get('/tag-gateway-links', (c) => {
+    const atRaw = c.req.query('at');
+    const at = atRaw === undefined ? Date.now() : Number(atRaw);
+    if (!Number.isFinite(at)) return c.json({ error: '`at` must be epoch milliseconds.' }, 400);
+    return c.json({ links: deps.store.listTagGatewayLinks(c.get('orgId'), at - 7 * 86_400_000, at) });
+  });
+
+  /**
+   * The organisation's LoRaWAN uplinks one by one, newest first — the count
+   * history of an organisation whose tags report on their own schedule.
+   * `before` (epoch ms, a `receivedAt`) pages back.
+   */
+  api.get('/lorawan-uplinks', (c) => {
+    const limit = Math.min(500, Number(c.req.query('limit') ?? 50) || 50);
+    const beforeRaw = c.req.query('before');
+    const before = beforeRaw === undefined ? undefined : Number(beforeRaw);
+    if (before !== undefined && !Number.isFinite(before)) {
+      return c.json({ error: '`before` must be epoch milliseconds.' }, 400);
+    }
+    return c.json({ uplinks: deps.store.listLoRaWanUplinks(c.get('orgId'), limit, before) });
   });
 
   /**

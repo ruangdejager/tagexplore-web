@@ -8,6 +8,9 @@ import type {
   DiscoveryMode,
   GeofenceRegion,
   LoRaWanGateway,
+  LoRaWanUplinkRow,
+  GatewayReception,
+  TagGatewayLink,
   ModeMismatchRow,
   PublicGateway,
   GpsPoint,
@@ -77,8 +80,23 @@ export const fetchGateways = (orgId: string): Promise<{ gateways: LoRaWanGateway
 /** The organisation's discovery mode, and what was refused for being in the other one. */
 export const fetchDiscoveryMode = (
   orgId: string,
-): Promise<{ mode: DiscoveryMode | null; mismatches: ModeMismatchRow[]; lorawan: boolean; publicGateways: boolean }> =>
-  request(`/api/discovery-mode?${q(orgId)}`);
+): Promise<{
+  mode: DiscoveryMode | null;
+  mismatches: ModeMismatchRow[];
+  lorawan: boolean;
+  publicGateways: boolean;
+  /** Tags report over TTN one uplink at a time. */
+  ttn: boolean;
+}> => request(`/api/discovery-mode?${q(orgId)}`);
+/** The gateways that heard one tag's newest LoRaWAN uplink, strongest first. */
+export const fetchTagGateways = (orgId: string, tagId: string): Promise<{ receptions: GatewayReception[] }> =>
+  request(`/api/tag-gateways?${q(orgId, { tagId })}`);
+/** For each tag, the gateways that heard its newest uplink up to `at` (default now) — LoRaWAN link view. */
+export const fetchTagGatewayLinks = (orgId: string, at?: number): Promise<{ links: TagGatewayLink[] }> =>
+  request(`/api/tag-gateway-links?${q(orgId, at === undefined ? {} : { at })}`);
+/** LoRaWAN uplinks one by one, newest first; `before` (a `receivedAt`) pages back. */
+export const fetchLoRaWanUplinks = (orgId: string, limit: number, before?: number): Promise<{ uplinks: LoRaWanUplinkRow[] }> =>
+  request(`/api/lorawan-uplinks?${q(orgId, before === undefined ? { limit } : { limit, before })}`);
 /** Public LoRaWAN gateways (Packet Broker) within `radiusM` of a point — the area the map is showing. */
 export const fetchPublicGateways = (
   orgId: string,

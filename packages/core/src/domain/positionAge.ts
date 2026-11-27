@@ -2,6 +2,9 @@
  * How stale a tag's last GPS fix is, and what colour that gets on the map:
  * green under 4h, yellow under 12h, orange under 24h, red beyond that.
  */
+
+import { checkedInTagIds } from './discoveryWindow.js';
+
 export type PositionAge = 'live' | 'recent' | 'stale' | 'old' | 'none';
 
 export const AGE_THRESHOLD_MS: Record<Exclude<PositionAge, 'old' | 'none'>, number> = {
@@ -84,6 +87,35 @@ export const GPS_FIX_LEGEND: Array<{ band: GpsFixBand; label: string }> = [
  * shown (see `checkedInTagIds(…, 'latest', …)`); a tag in it whose newest
  * reading carried the fix is green.
  */
+/** How old a LoRaWAN tag's fix may be on arrival and still count as taken for that uplink — one report period. */
+export const LORAWAN_FRESH_FIX_S = 15 * 60;
+
+/**
+ * The tags whose GPS fix counts as "in the latest discovery". A mesh
+ * organisation's tags share discovery rounds, so that is the newest round
+ * (`checkedInTagIds(…, 'latest', …)`). A LoRaWAN tag reports on its own
+ * schedule, so its latest discovery is its own newest uplink: every tag
+ * qualifies whose newest uplink carried a fix taken for it (an LSM100A
+ * tracker resends its last known position, which may be hours old).
+ */
+export function latestDiscoveryTagIds(
+  snapshots: Array<{ tagId: string; lastSeenAt: number; fixAt: number | null; gpsAgeSeconds: number | null }>,
+  lorawan: boolean,
+  nowMs: number,
+): Set<string> {
+  if (!lorawan) return checkedInTagIds(snapshots, 'latest', nowMs);
+  return new Set(
+    snapshots
+      .filter(
+        (s) =>
+          s.fixAt !== null &&
+          s.fixAt >= s.lastSeenAt &&
+          (s.gpsAgeSeconds === null || s.gpsAgeSeconds <= LORAWAN_FRESH_FIX_S),
+      )
+      .map((s) => s.tagId),
+  );
+}
+
 export function gpsFixBand(
   snap: { tagId: string; fixAt: number | null; lastSeenAt: number },
   latestRoundIds: Set<string>,

@@ -1,5 +1,12 @@
 import { useEffect, useRef, useState } from 'react';
-import { checkedInTagIds, DISCOVERY_WINDOWS, type DiscoveryCountPoint, type DiscoveryWindow, type TagSnapshot } from '@tagexplore/core';
+import {
+  checkedInTagIds,
+  DISCOVERY_WINDOWS,
+  type DiscoveryCountPoint,
+  type DiscoveryWindow,
+  type LoRaWanUplinkRow,
+  type TagSnapshot,
+} from '@tagexplore/core';
 import * as api from '../api.js';
 
 /** Rows per history fetch; scrolling near the bottom fetches the next page back. */
@@ -55,6 +62,12 @@ export function CountBlock(props: {
   onWindowChange: (w: DiscoveryWindow) => void;
   historyAt: number | null;
   onSelectHistory: (bracketAt: number) => void;
+  /**
+   * Tags report over TTN one uplink at a time, each on its own schedule, so
+   * the history lists every uplink on its own rather than grouping them into
+   * rounds. Tapping one shows the map as of it.
+   */
+  lorawan?: boolean;
   onGoLive: () => void;
   /**
    * Opens a round's raw data. Only passed for `dev` and `admin` accounts; the
@@ -79,6 +92,10 @@ export function CountBlock(props: {
   const [loadingMore, setLoadingMore] = useState(false);
   const [latest, setLatest] = useState<DiscoveryCountPoint | null>(null);
   const generation = useRef(0);
+  const lorawan = props.lorawan === true;
+  const [uplinks, setUplinks] = useState<LoRaWanUplinkRow[] | null>(null);
+  const [activeUplink, setActiveUplink] = useState<string | null>(null);
+  const [latestUplinkAt, setLatestUplinkAt] = useState<number | null>(null);
 
   const count = checkedInTagIds(props.snapshots, props.windowChoice, props.now).size;
   const isLive = props.historyAt === null;
@@ -87,12 +104,25 @@ export function CountBlock(props: {
   useEffect(() => {
     generation.current += 1;
     setHistory(null);
+    setUplinks(null);
     setOpen(false);
     setHasMore(true);
-  }, [orgId]);
+  }, [orgId, lorawan]);
+
+  useEffect(() => {
+    if (props.historyAt === null) setActiveUplink(null);
+  }, [props.historyAt]);
 
   useEffect(() => {
     let cancelled = false;
+    if (lorawan) {
+      api
+        .fetchLoRaWanUplinks(orgId, 1)
+        .then((res) => !cancelled && setLatestUplinkAt(res.uplinks[0]?.receivedAt ?? null))
+        .catch(() => {});
+    } else {
+      setLatestUplinkAt(null);
+    }
     api
       .fetchDiscoveryCounts(orgId, 1)
       .then((res) => !cancelled && setLatest(res.counts[0] ?? null))
@@ -100,13 +130,28 @@ export function CountBlock(props: {
     return () => {
       cancelled = true;
     };
-  }, [orgId, dataVersion]);
+  }, [orgId, dataVersion, lorawan]);
 
   // Opened, or new data arrived while open: refresh the newest page and keep
   // any older pages already scrolled into view.
   useEffect(() => {
     if (!open) return;
     const gen = generation.current;
+    if (lorawan) {
+      api
+        .fetchLoRaWanUplinks(orgId, HISTORY_PAGE)
+        .then((res) => {
+          if (gen !== generation.current) return;
+          setUplinks((prev) => {
+            const pageOldest = res.uplinks[res.uplinks.length - 1]?.receivedAt;
+            if (!prev || pageOldest === undefined || res.uplinks.length < HISTORY_PAGE) return res.uplinks;
+            return [...res.uplinks, ...prev.filter((u) => u.receivedAt < pageOldest)];
+          });
+          if (res.uplinks.length < HISTORY_PAGE) setHasMore(false);
+        })
+        .catch(() => setUplinks((prev) => prev ?? []));
+      return;
+    }
     api
       .fetchDiscoveryCounts(orgId, HISTORY_PAGE)
       .then((res) => {
@@ -119,9 +164,28 @@ export function CountBlock(props: {
         if (res.counts.length < HISTORY_PAGE) setHasMore(false);
       })
       .catch(() => setHistory((prev) => prev ?? []));
-  }, [open, orgId, dataVersion]);
+  }, [open, orgId, dataVersion, lorawan]);
 
   const loadMore = (): void => {
+    if (lorawan) {
+      const oldestAt = uplinks?.[uplinks.length - 1]?.receivedAt;
+      if (oldestAt === undefined || !hasMore || loadingMore) return;
+      const gen = generation.current;
+      setLoadingMore(true);
+      api
+        .fetchLoRaWanUplinks(orgId, HISTORY_PAGE, oldestAt)
+        .then((res) => {
+          if (gen !== generation.current) return;
+          setUplinks((prev) => {
+            const tail = prev?.[prev.length - 1]?.receivedAt ?? Infinity;
+            return [...(prev ?? []), ...res.uplinks.filter((u) => u.receivedAt < tail)];
+          });
+          setHasMore(res.uplinks.length === HISTORY_PAGE);
+        })
+        .catch(() => {})
+        .finally(() => setLoadingMore(false));
+      return;
+    }
     const oldest = history?.[history.length - 1]?.bracketAt;
     if (oldest === undefined || !hasMore || loadingMore) return;
     const gen = generation.current;
@@ -170,9 +234,11 @@ export function CountBlock(props: {
         </button>
         <span className="count-time">
           {isLive
-            ? latest
-              ? timestamp(latest.receivedAt ?? latest.bracketAt)
-              : ''
+            ? lorawan && latestUplinkAt !== null
+              ? timestamp(latestUplinkAt)
+              : latest
+                ? timestamp(latest.receivedAt ?? latest.bracketAt)
+                : ''
             : timestamp(props.historyAt!)}
         </span>
         <MinimiseButton label="Minimise the count" onClick={() => setMinimised(true)} />
@@ -210,7 +276,37 @@ export function CountBlock(props: {
             if (el.scrollTop + el.clientHeight >= el.scrollHeight - LOAD_MORE_THRESHOLD) loadMore();
           }}
         >
-          {history === null ? (
+          {lorawan ? (
+            uplinks === null ? (
+              <div className="count-history-note">Loading…</div>
+            ) : uplinks.length === 0 ? (
+              <div className="count-history-note">No uplinks yet.</div>
+            ) : (
+              <>
+                {uplinks.map((u) => (
+                  <div
+                    key={u.key}
+                    className={`count-history-line ${u.key === activeUplink && props.historyAt !== null ? 'active' : ''}`}
+                  >
+                    <button
+                      type="button"
+                      className="count-history-row uplink"
+                      onClick={() => {
+                        setActiveUplink(u.key);
+                        props.onSelectHistory(u.bracketAt);
+                      }}
+                      aria-label={`Uplink from ${u.label ?? u.tagId} at ${timestamp(u.receivedAt)}`}
+                    >
+                      <span>{timestamp(u.receivedAt)}</span>
+                      <span className="count-history-tag">{u.label ?? u.tagId}</span>
+                      <span className="count-history-count">{u.rssi ?? '—'}</span>
+                    </button>
+                  </div>
+                ))}
+                {loadingMore && <div className="count-history-note">Loading more…</div>}
+              </>
+            )
+          ) : history === null ? (
             <div className="count-history-note">Loading…</div>
           ) : history.length === 0 ? (
             <div className="count-history-note">No discovery history yet.</div>

@@ -6,6 +6,7 @@ import {
   GPS_FIX_COLOR,
   gpsFixBand,
   checkedInTagIds,
+  latestDiscoveryTagIds,
   type DevicePositionSource,
   type DeviceRow,
   type DiscoveryWindow,
@@ -17,6 +18,7 @@ import {
   type GeofenceStats,
   type GpsPoint,
   type LinkReading,
+  type TagGatewayLink,
   type TagPosition,
   type TagSnapshot,
 } from '@tagexplore/core';
@@ -110,6 +112,14 @@ interface Props {
    * whatever area the map is showing, re-read as it is panned and zoomed.
    */
   showPublicGateways?: boolean;
+  /**
+   * Tags report over TTN one uplink at a time: a tag's own newest uplink is
+   * its latest discovery, tags draw above the gateways, and link view pulses
+   * from each tag to the gateways in `gatewayLinks`.
+   */
+  lorawan?: boolean;
+  /** Each tag's newest uplink's gateways, as of the round shown — LoRaWAN link view. */
+  gatewayLinks?: TagGatewayLink[];
 }
 
 /**
@@ -120,8 +130,9 @@ interface Props {
  * carried a GPS fix. For a numeric window (e.g. "Last 6h") it's a plain GPS
  * freshness cutoff: Live means the fix itself landed within that many hours.
  */
-function gpsLiveTagIds(snapshots: TagSnapshot[], window: DiscoveryWindow, nowMs: number): Set<string> {
+function gpsLiveTagIds(snapshots: TagSnapshot[], window: DiscoveryWindow, nowMs: number, lorawan: boolean): Set<string> {
   if (window === 'latest') {
+    if (lorawan) return latestDiscoveryTagIds(snapshots, true, nowMs);
     const latestRoundIds = checkedInTagIds(snapshots, 'latest', nowMs);
     return new Set(
       snapshots.filter((t) => latestRoundIds.has(t.tagId) && t.fixAt !== null && t.fixAt === t.lastSeenAt).map((t) => t.tagId),
@@ -195,18 +206,23 @@ function positionNote(device: DeviceRow): string {
   return '';
 }
 
-/** A LoRaWAN gateway: a mast with radio arcs, in blue so it never reads as a tag or a reader. */
-function gatewayIcon(dimmed: boolean): L.DivIcon {
+/**
+ * A LoRaWAN gateway: a mast with radio arcs, in blue so it never reads as a
+ * tag or a reader. One an admin placed by hand is drawn near the public
+ * gateways' size, but filled and square so the two never get confused.
+ */
+function gatewayIcon(dimmed: boolean, manual = false): L.DivIcon {
+  const size = manual ? 18 : 26;
   return L.divIcon({
     className: '',
     html:
-      `<div class="gateway-icon${dimmed ? ' dimmed' : ''}">` +
+      `<div class="gateway-icon${manual ? ' manual' : ''}${dimmed ? ' dimmed' : ''}">` +
       '<svg viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2" stroke-linecap="round">' +
       '<path d="M12 11v10M9 21h6M12 11l-3 10M12 11l3 10"/>' +
       '<path d="M8.5 7.5a5 5 0 0 0 0 7M15.5 7.5a5 5 0 0 1 0 7"/>' +
       '<circle cx="12" cy="11" r="1.5" fill="#fff"/></svg></div>',
-    iconSize: [26, 26],
-    iconAnchor: [13, 13],
+    iconSize: [size, size],
+    iconAnchor: [size / 2, size / 2],
   });
 }
 
@@ -321,6 +337,8 @@ export function MapView({
   selectedTagGateways = [],
   onAddGateway,
   showPublicGateways = false,
+  lorawan = false,
+  gatewayLinks = [],
   children,
 }: Props): JSX.Element {
   const container = useRef<HTMLDivElement | null>(null);
@@ -361,9 +379,10 @@ export function MapView({
   // requestAnimationFrame firing after its context was torn down). A separate
   // SVG renderer can't corrupt the one circleMarkers depend on.
   const linkRenderer = useRef<L.SVG | null>(null);
+  const tagsTopRenderer = useRef<L.SVG | null>(null);
   // One "ball" marker per link line, each pushed along its own origin→tag
   // segment by a single shared animation loop — see the link effect below.
-  const linkBalls = useRef<Array<{ origin: { lat: number; lon: number }; tag: { lat: number; lon: number }; ball: L.Marker }>>(
+  const linkBalls = useRef<Array<{ from: { lat: number; lon: number }; to: { lat: number; lon: number }; ball: L.Marker }>>(
     [],
   );
   const linkAnimFrame = useRef<number | null>(null);
@@ -498,6 +517,15 @@ export function MapView({
       onExit: () => onHighlightRef.current(null),
     });
     bubbleLayer.current = bubbles;
+    // A LoRaWAN organisation's tags draw here, above the gateway markers
+    // (600) and under the tooltips (650), so a tag next to a gateway is
+    // never hidden by its mast. SVG rather than canvas, with the pane itself
+    // click-through: only the tag dots take the pointer, so the gateways
+    // underneath keep their tooltips.
+    const tagPane = instance.createPane('tagsTop');
+    tagPane.style.zIndex = '640';
+    tagPane.style.pointerEvents = 'none';
+    tagsTopRenderer.current = L.svg({ pane: 'tagsTop', padding: 0.5 });
     // heat.current and links.current are created lazily — see their own effects below.
 
     // Right-click opens a one-item menu ("Measure distance") at the cursor;
@@ -588,13 +616,14 @@ export function MapView({
     // the newest `lastSeenAt` in `snapshots`, so this is already the round
     // being browsed while browsing history, not the real latest round.
     const latestRoundIds = checkedInTagIds(snapshots, 'latest', now);
-    const liveGpsIds = colorMode === 'latestGps' ? gpsLiveTagIds(snapshots, gpsWindow, now) : null;
+    const latestFixIds = lorawan ? latestDiscoveryTagIds(snapshots, true, now) : latestRoundIds;
+    const liveGpsIds = colorMode === 'latestGps' ? gpsLiveTagIds(snapshots, gpsWindow, now, lorawan) : null;
 
     for (const tag of snapshots) {
       if (tag.lat === null || tag.lon === null) continue;
       const fillColor =
         colorMode === 'age'
-          ? GPS_FIX_COLOR[gpsFixBand(tag, latestRoundIds, now)]
+          ? GPS_FIX_COLOR[gpsFixBand(tag, latestFixIds, now)]
           : colorMode === 'discovery'
             ? latestRoundIds.has(tag.tagId)
               ? AGE_COLOR.live
@@ -610,6 +639,7 @@ export function MapView({
         fillColor: dimmed ? DIMMED_COLOR : fillColor,
         fillOpacity: dimmed ? 0.35 : 0.95,
         opacity: dimmed ? 0.4 : 1,
+        ...(lorawan && tagsTopRenderer.current ? { renderer: tagsTopRenderer.current } : {}),
       });
       marker.on('click', (e: L.LeafletMouseEvent) => {
         layerClick.current = e.originalEvent;
@@ -626,7 +656,7 @@ export function MapView({
       marker.addTo(group);
       byTag.current.set(tag.tagId, marker);
     }
-  }, [snapshots, onSelect, colorMode, gpsWindow, historyAt, finishMeasurement, highlightTagIds]);
+  }, [snapshots, onSelect, colorMode, gpsWindow, historyAt, finishMeasurement, highlightTagIds, lorawan]);
 
   // Markers vs. a density cloud of every raw fix, only in global mode — never
   // both at once, and never while the movement map is showing instead. The
@@ -681,7 +711,42 @@ export function MapView({
     group.clearLayers();
     linkBalls.current = [];
 
-    if (mode === 'global' && linkView && !heatmapView) {
+    if (mode === 'global' && linkView && !heatmapView && lorawan) {
+      // A LoRaWAN tag has no reader or relay behind it: its uplink went to
+      // whichever gateways heard it, so the pulse runs from the tag to each.
+      const byId = new Map(snapshots.map((t) => [t.tagId, t]));
+      for (const link of gatewayLinks) {
+        const tag = byId.get(link.tagId);
+        if (!tag || tag.lat === null || tag.lon === null || link.lat === null || link.lon === null) continue;
+        const outsideHighlight = highlightTagIds !== null && !highlightTagIds.has(tag.tagId);
+        const from = { lat: tag.lat, lon: tag.lon };
+        const to = { lat: link.lat, lon: link.lon };
+        const quality = [link.rssi !== null ? `${Math.round(link.rssi)} dBm` : null, link.snr !== null ? `SNR ${link.snr}` : null]
+          .filter(Boolean)
+          .join(' · ');
+        L.polyline(
+          [
+            [from.lat, from.lon],
+            [to.lat, to.lon],
+          ],
+          {
+            color: GATEWAY_COLOR,
+            weight: 2,
+            opacity: outsideHighlight ? 0.12 : 0.7,
+            renderer: linkRenderer.current ?? undefined,
+          },
+        )
+          .bindTooltip(
+            `${escapeHtml(tag.tagId)} → ${escapeHtml(link.name ?? link.gatewayId)}${quality ? ` · ${quality}` : ''}<br>${agoLabel(link.receivedAt)}`,
+            { sticky: true },
+          )
+          .addTo(group);
+        if (outsideHighlight) continue;
+        const ball = L.marker([from.lat, from.lon], { icon: linkBallIcon(), interactive: false }).addTo(group);
+        linkBalls.current.push({ from, to, ball });
+      }
+      if (!instance.hasLayer(group)) group.addTo(instance);
+    } else if (mode === 'global' && linkView && !heatmapView) {
       const byId = new Map(snapshots.map((t) => [t.tagId, t]));
       // Any reader with a position at all can anchor a line, including one
       // whose fix doesn't apply to this round and is therefore drawn greyed.
@@ -744,7 +809,7 @@ export function MapView({
         if (outsideHighlight) continue;
 
         const ball = L.marker([origin.lat, origin.lon], { icon: linkBallIcon(), interactive: false }).addTo(group);
-        linkBalls.current.push({ origin, tag: tagPoint, ball });
+        linkBalls.current.push({ from: origin, to: tagPoint, ball });
 
         if (reading.waveCount !== null && !waveCountLabeled.has(tag.tagId)) {
           waveCountLabeled.add(tag.tagId);
@@ -768,10 +833,7 @@ export function MapView({
       const eased = (1 - Math.cos(t * Math.PI)) / 2;
       const fade = t < 0.06 ? t / 0.06 : t > 0.94 ? (1 - t) / 0.06 : 1;
       for (const seg of linkBalls.current) {
-        seg.ball.setLatLng([
-          seg.origin.lat + (seg.tag.lat - seg.origin.lat) * eased,
-          seg.origin.lon + (seg.tag.lon - seg.origin.lon) * eased,
-        ]);
+        seg.ball.setLatLng([seg.from.lat + (seg.to.lat - seg.from.lat) * eased, seg.from.lon + (seg.to.lon - seg.from.lon) * eased]);
         const el = seg.ball.getElement();
         // The floor is low enough that the ball nearly vanishes at the seam —
         // against a line this faint, a ball that never fully fades reads as a
@@ -788,7 +850,7 @@ export function MapView({
         linkAnimFrame.current = null;
       }
     };
-  }, [mode, linkView, heatmapView, snapshots, devices, linkReadings, highlightTagIds]);
+  }, [mode, linkView, heatmapView, snapshots, devices, linkReadings, highlightTagIds, lorawan, gatewayLinks]);
 
   // The movement layer is attached only in movement mode — everything about
   // what it draws lives in the effect further down; this just controls
@@ -830,7 +892,7 @@ export function MapView({
     for (const gw of gateways) {
       if (gw.lat === null || gw.lon === null) continue;
       const dimmed = highlightFence !== null && !pointInGeofence([gw.lat, gw.lon], highlightFence.coordinates);
-      const marker = L.marker([gw.lat, gw.lon], { icon: gatewayIcon(dimmed), zIndexOffset: 900 });
+      const marker = L.marker([gw.lat, gw.lon], { icon: gatewayIcon(dimmed, gw.manualId !== null), zIndexOffset: 900 });
       const rssi = gw.bestRssi !== null ? ` · best ${Math.round(gw.bestRssi)} dBm` : '';
       const title = [gw.name, gw.gatewayId].filter(Boolean).join(' · ');
       const heard =
@@ -839,7 +901,7 @@ export function MapView({
           : `${gw.uplinkCount} uplink${gw.uplinkCount === 1 ? '' : 's'} from ${gw.tagCount} tag${gw.tagCount === 1 ? '' : 's'}${rssi}<br>last heard ${agoLabel(gw.lastSeenAt)}`;
       marker.bindTooltip(
         `LoRaWAN gateway ${escapeHtml(title)}${gw.manualId ? ' (placed by hand)' : ''}<br>${heard}`,
-        { direction: 'top', offset: [0, -12] },
+        { direction: 'top', offset: [0, gw.manualId !== null ? -8 : -12] },
       );
       marker.on('click', (e: L.LeafletMouseEvent) => {
         layerClick.current = e.originalEvent;

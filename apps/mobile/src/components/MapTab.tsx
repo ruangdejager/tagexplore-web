@@ -11,6 +11,7 @@ import {
   GPS_FIX_COLOR,
   GPS_FIX_LEGEND,
   gpsFixBand,
+  latestDiscoveryTagIds,
   pointInGeofence,
   type DeviceRow,
   type LoRaWanGateway,
@@ -19,6 +20,7 @@ import {
   type GeofenceRegion,
   type GpsPoint,
   type LinkReading,
+  type TagGatewayLink,
   type TagSnapshot,
 } from '@tagexplore/core';
 import * as api from '../api.js';
@@ -45,18 +47,26 @@ const LINK_PERIOD_MS = 2000;
 /** Which geofences are drawn: only those holding tags, or all of them. */
 export type GeofenceMode = 'smart' | 'all';
 
-/** A LoRaWAN gateway: a mast with radio arcs, in blue so it never reads as a tag or a reader. */
-function gatewayIcon(): L.DivIcon {
+/**
+ * A LoRaWAN gateway: a mast with radio arcs, in blue so it never reads as a
+ * tag or a reader. One an admin placed by hand is drawn near the public
+ * gateways' size, but filled and square so the two never get confused.
+ */
+function gatewayIcon(manual = false): L.DivIcon {
+  const size = manual ? 18 : 26;
   return L.divIcon({
     className: '',
     html:
-      '<div class="gateway-icon"><svg viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2" stroke-linecap="round">' +
+      `<div class="gateway-icon${manual ? ' manual' : ''}">` +
+      '<svg viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2" stroke-linecap="round">' +
       '<path d="M12 11v10M9 21h6M12 11l-3 10M12 11l3 10"/><path d="M8.5 7.5a5 5 0 0 0 0 7M15.5 7.5a5 5 0 0 1 0 7"/>' +
       '<circle cx="12" cy="11" r="1.5" fill="#fff"/></svg></div>',
-    iconSize: [26, 26],
-    iconAnchor: [13, 13],
+    iconSize: [size, size],
+    iconAnchor: [size / 2, size / 2],
   });
 }
+
+const GATEWAY_COLOR = '#2f6fd6';
 
 /** A public gateway that has not heard our tags: the same mast, smaller and hollow. */
 function publicGatewayIcon(): L.DivIcon {
@@ -130,6 +140,10 @@ export function MapTab(props: {
   const [publicGateways, setPublicGateways] = useState<PublicGateway[]>([]);
   const heat = useRef<L.HeatLayer | null>(null);
   const svgRenderer = useRef<L.SVG | null>(null);
+  const tagsTopRenderer = useRef<L.SVG | null>(null);
+  /** Tags report over TTN one uplink at a time (see `ttn` on the discovery mode). */
+  const [ttnOrg, setTtnOrg] = useState(false);
+  const [gatewayLinks, setGatewayLinks] = useState<TagGatewayLink[]>([]);
   const balls = useRef<Array<{ from: [number, number]; to: [number, number]; ball: L.Marker }>>([]);
   const pulse = useRef<L.Marker | null>(null);
   const fittedOrg = useRef<string | null>(null);
@@ -299,7 +313,8 @@ export function MapTab(props: {
     () => (highlightRegionId !== null ? (geofenceInfo?.get(highlightRegionId)?.tagIds ?? new Set<string>()) : null),
     [highlightRegionId, geofenceInfo],
   );
-  const latestRoundIds = useMemo(() => checkedInTagIds(shown, 'latest', refNow), [shown, refNow]);
+  // A TTN tag's own newest uplink is its latest discovery.
+  const latestRoundIds = useMemo(() => latestDiscoveryTagIds(shown, ttnOrg, refNow), [shown, ttnOrg, refNow]);
 
   useEffect(() => {
     if (!el.current) return;
@@ -313,6 +328,13 @@ export function MapTab(props: {
     // top of a geofence's count bubble. The SVG pane only takes taps on its
     // own shapes, so a bubble is still tappable wherever no dot covers it.
     m.createPane('geofenceCounts').style.zIndex = '390';
+    // A TTN organisation's tag dots draw above the gateway markers (600) and
+    // under the tooltips (650), so no mast hides a tag. The pane itself lets
+    // taps through; only the dots take them, so gateways stay tappable.
+    const tagPane = m.createPane('tagsTop');
+    tagPane.style.zIndex = '640';
+    tagPane.style.pointerEvents = 'none';
+    tagsTopRenderer.current = L.svg({ pane: 'tagsTop', padding: 0.5 });
     // Tapping a bubble goes straight to that geofence's highlight view; the
     // name label above it carries the way back out.
     const bubbles = new GeofenceBubbleLayer(m, {
@@ -369,10 +391,11 @@ export function MapTab(props: {
     group.clearLayers();
     for (const gw of gateways) {
       if (gw.lat === null || gw.lon === null) continue;
-      L.marker([gw.lat, gw.lon], { icon: gatewayIcon(), zIndexOffset: 900, keyboard: false })
+      const manual = gw.manualId !== null;
+      L.marker([gw.lat, gw.lon], { icon: gatewayIcon(manual), zIndexOffset: 900, keyboard: false })
         .bindTooltip(
-          `LoRaWAN gateway ${escapeHtml(gw.name ?? gw.gatewayId ?? '')} · ${gw.tagCount} tag${gw.tagCount === 1 ? '' : 's'}`,
-          { direction: 'top', offset: [0, -12] },
+          `LoRaWAN gateway ${escapeHtml(gw.name ?? gw.gatewayId ?? '')}${manual ? ' (placed by hand)' : ''} · ${gw.tagCount} tag${gw.tagCount === 1 ? '' : 's'}`,
+          { direction: 'top', offset: [0, manual ? -8 : -12] },
         )
         .addTo(group);
     }
@@ -382,11 +405,16 @@ export function MapTab(props: {
   // whatever area the map shows — the same as the desktop map.
   useEffect(() => {
     setPublicGatewaysOn(false);
+    setTtnOrg(false);
     if (!orgId) return;
     let cancelled = false;
     api
       .fetchDiscoveryMode(orgId)
-      .then((res) => !cancelled && setPublicGatewaysOn(res.publicGateways))
+      .then((res) => {
+        if (cancelled) return;
+        setPublicGatewaysOn(res.publicGateways);
+        setTtnOrg(res.ttn === true);
+      })
       .catch(() => undefined);
     return () => {
       cancelled = true;
@@ -469,6 +497,7 @@ export function MapTab(props: {
         opacity: dimmed ? 0.4 : 1,
         fillColor: dimmed ? DIMMED_COLOR : GPS_FIX_COLOR[gpsFixBand(snap, latestRoundIds, refNow)],
         fillOpacity: dimmed ? 0.35 : 0.95,
+        ...(ttnOrg && tagsTopRenderer.current ? { renderer: tagsTopRenderer.current } : {}),
       })
         .on('click', () => onOpen.current(snap.tagId, historyAt !== null ? snap : undefined))
         .addTo(group);
@@ -480,7 +509,7 @@ export function MapTab(props: {
       m.fitBounds(L.latLngBounds(points), { padding: [40, 40], maxZoom: 16, animate: false });
       fittedOrg.current = orgId;
     }
-  }, [shown, latestRoundIds, refNow, alerting, historyAt, orgId, data.loadedOrgId, highlightTagIds]);
+  }, [shown, latestRoundIds, refNow, alerting, historyAt, orgId, data.loadedOrgId, highlightTagIds, ttnOrg]);
 
   // "Show on map": straight to the tag, no fly-over, with a short pulse so the
   // eye finds it.
@@ -579,6 +608,24 @@ export function MapTab(props: {
   // are drawn too, so every line has a visible start. Sits out while the
   // heatmap is on (the two are exclusive anyway).
   const linksOn = fns.links && !fns.heatmap;
+
+  // A TTN organisation's link view: each tag's newest uplink and the gateways
+  // that heard it, as of the round shown.
+  useEffect(() => {
+    if (!linksOn || !ttnOrg) {
+      setGatewayLinks([]);
+      return;
+    }
+    let cancelled = false;
+    api
+      .fetchTagGatewayLinks(orgId, historyAt ?? undefined)
+      .then((res) => !cancelled && setGatewayLinks(res.links))
+      .catch(() => !cancelled && setGatewayLinks([]));
+    return () => {
+      cancelled = true;
+    };
+  }, [linksOn, ttnOrg, orgId, historyAt, data.updatedAt]);
+
   useEffect(() => {
     const m = map.current;
     const group = linkLayer.current;
@@ -594,6 +641,35 @@ export function MapTab(props: {
     }
 
     const byId = new Map(shown.map((t) => [t.tagId, t]));
+
+    // No reader or relay behind a TTN tag: the pulse runs from the tag to
+    // each gateway that heard its newest uplink.
+    if (ttnOrg) {
+      for (const link of gatewayLinks) {
+        const tag = byId.get(link.tagId);
+        if (!tag || tag.lat === null || tag.lon === null || link.lat === null || link.lon === null) continue;
+        const outsideHighlight = highlightTagIds !== null && !highlightTagIds.has(tag.tagId);
+        const from: [number, number] = [tag.lat, tag.lon];
+        const to: [number, number] = [link.lat, link.lon];
+        L.polyline([from, to], {
+          color: GATEWAY_COLOR,
+          weight: 2,
+          opacity: outsideHighlight ? 0.12 : 0.7,
+          interactive: false,
+          renderer: svgRenderer.current ?? undefined,
+        }).addTo(group);
+        if (outsideHighlight) continue;
+        const ball = L.marker(from, {
+          icon: L.divIcon({ className: 'link-ball-wrap', html: '<span class="link-ball"></span>', iconSize: [10, 10], iconAnchor: [5, 5] }),
+          interactive: false,
+          keyboard: false,
+        }).addTo(group);
+        balls.current.push({ from, to, ball });
+      }
+      if (!m.hasLayer(group)) group.addTo(m);
+      return;
+    }
+
     const anchorable = shownDevices.filter((d): d is DeviceRow & { lat: number; lon: number } => d.lat !== null && d.lon !== null);
     const byRadioId = new Map(anchorable.filter((d) => d.radioId !== null).map((d) => [d.radioId as string, d]));
     const byImei = new Map(anchorable.map((d) => [d.imei, d]));
@@ -640,7 +716,7 @@ export function MapTab(props: {
 
     if (!m.hasLayer(group)) group.addTo(m);
     if (!m.hasLayer(readers)) readers.addTo(m);
-  }, [linksOn, shown, shownLinks, shownDevices, highlightTagIds, highlightFence]);
+  }, [linksOn, shown, shownLinks, shownDevices, highlightTagIds, highlightFence, ttnOrg, gatewayLinks]);
 
   // The balls' animation runs only while the map is on screen.
   useEffect(() => {
@@ -659,7 +735,7 @@ export function MapTab(props: {
     };
     frame = requestAnimationFrame(animate);
     return () => cancelAnimationFrame(frame);
-  }, [linksOn, visible, shownLinks, shown, shownDevices]);
+  }, [linksOn, visible, shownLinks, shown, shownDevices, gatewayLinks]);
 
   const withFix = shown.some((s) => s.lat !== null);
 
@@ -693,6 +769,7 @@ export function MapTab(props: {
         onWindowChange={setWindowChoice}
         historyAt={historyAt}
         onSelectHistory={setHistoryAt}
+        lorawan={ttnOrg}
         onGoLive={() => setHistoryAt(null)}
         onShowRaw={props.onShowRaw}
         dataVersion={data.updatedAt}

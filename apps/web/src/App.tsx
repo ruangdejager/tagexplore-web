@@ -10,6 +10,7 @@ import {
   type GeofenceRegion,
   type LoRaWanGateway,
   type LinkReading,
+  type TagGatewayLink,
   type OrgTagRow,
   type OrganisationRow,
   type SnapshotHistory,
@@ -321,16 +322,29 @@ function AuthedApp({ auth }: { auth: ReturnType<typeof useAuth> }): JSX.Element 
   // Whether this is a LoRaWAN organisation, whose map also shows the public
   // gateways in view.
   const [publicGatewaysOn, setPublicGatewaysOn] = useState(false);
+  // Whether its tags report over TTN one uplink at a time: the count history
+  // then lists uplinks ungrouped, a fix in a tag's own newest uplink is
+  // "latest", and link view pulses from each tag to the gateways that heard it.
+  const [ttnOrg, setTtnOrg] = useState(false);
   useEffect(() => {
     if (!canSeeData) {
       setPublicGatewaysOn(false);
+      setTtnOrg(false);
       return;
     }
     let cancelled = false;
     api
       .fetchDiscoveryMode(orgId)
-      .then((res) => !cancelled && setPublicGatewaysOn(res.publicGateways))
-      .catch(() => !cancelled && setPublicGatewaysOn(false));
+      .then((res) => {
+        if (cancelled) return;
+        setPublicGatewaysOn(res.publicGateways);
+        setTtnOrg(res.ttn === true);
+      })
+      .catch(() => {
+        if (cancelled) return;
+        setPublicGatewaysOn(false);
+        setTtnOrg(false);
+      });
     return () => {
       cancelled = true;
     };
@@ -356,6 +370,24 @@ function AuthedApp({ auth }: { auth: ReturnType<typeof useAuth> }): JSX.Element 
       cancelled = true;
     };
   }, [canSeeData, orgId, selectedTagId, gateways.length, live.dataNonce]);
+
+  // Link view in a TTN organisation: every tag's newest uplink and the
+  // gateways that heard it, as of the round being browsed.
+  const [gatewayLinks, setGatewayLinks] = useState<TagGatewayLink[]>([]);
+  useEffect(() => {
+    if (!canSeeData || !ttnOrg || !linkView) {
+      setGatewayLinks([]);
+      return;
+    }
+    let cancelled = false;
+    api
+      .fetchTagGatewayLinks(orgId, historyAt ?? undefined)
+      .then((res) => !cancelled && setGatewayLinks(res.links))
+      .catch(() => !cancelled && setGatewayLinks([]));
+    return () => {
+      cancelled = true;
+    };
+  }, [canSeeData, orgId, ttnOrg, linkView, historyAt, live.dataNonce]);
 
   // The main tag-list toggle, the marker-colour legend, and the last org
   // looked at are this user's own preferences, not this session's — loaded
@@ -671,7 +703,9 @@ function AuthedApp({ auth }: { auth: ReturnType<typeof useAuth> }): JSX.Element 
                   title={
                     heatmapView
                       ? 'Turn off Heatmap view to use this'
-                      : 'Dotted lines from each tag in the latest discovery to the tag its data relayed through'
+                      : ttnOrg
+                        ? "Lines from each tag to the gateways that heard its latest uplink"
+                        : 'Dotted lines from each tag in the latest discovery to the tag its data relayed through'
                   }
                 >
                   Link view
@@ -746,6 +780,8 @@ function AuthedApp({ auth }: { auth: ReturnType<typeof useAuth> }): JSX.Element 
         selectedTagGateways={tagGateways}
         onAddGateway={isAdmin && orgId ? (lat, lon) => setGatewayDraftAt({ lat, lon }) : undefined}
         showPublicGateways={publicGatewaysOn}
+        lorawan={ttnOrg}
+        gatewayLinks={gatewayLinks}
         colorMode={colorMode}
         gpsWindow={discoveryWindow}
         historyAt={historyAt}
@@ -762,6 +798,8 @@ function AuthedApp({ auth }: { auth: ReturnType<typeof useAuth> }): JSX.Element 
             onWindowChange={setDiscoveryWindow}
             historyAt={historyAt}
             onSelectHistory={selectHistory}
+            onSelectTag={selectTag}
+            lorawan={ttnOrg}
             onGoLive={goLive}
             latestDiscoveryAt={latestDiscoveryAt}
             excludeDeviceImeis={excludeDeviceImeis}

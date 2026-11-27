@@ -220,8 +220,9 @@ export function App(): JSX.Element {
         </TabButton>
       </nav>
 
-      {openTag && (
+      {openTag && orgId && (
         <TagSheet
+          orgId={orgId}
           tagId={openTag.tagId}
           row={openRow}
           snap={openTag.snap}

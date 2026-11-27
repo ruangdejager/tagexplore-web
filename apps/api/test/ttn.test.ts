@@ -413,6 +413,61 @@ describe('POST /api/ingest/ttn', () => {
     expect(store.listOrgGateways('org-b', 0)).toEqual([]);
   });
 
+  it("links each tag to the gateways that heard its newest uplink, as of any moment", async () => {
+    const body = (o: UplinkOptions) => {
+      const b = uplinkBody(o);
+      const rx = (b['uplink_message'] as { rx_metadata: Array<Record<string, unknown>> }).rx_metadata;
+      rx.forEach((g, i) => (g['location'] = { latitude: -33.9 - i / 100, longitude: 18.8 }));
+      return b;
+    };
+    // Tag 1 heard by two gateways, then later by one; tag 2 once.
+    await post(body({ fCnt: 1, receivedAt: T_EARLY, rssi: [-100, -90] }));
+    await post(body({ fCnt: 2, receivedAt: T_EARLY + 15 * 60_000, rssi: [-95] }));
+    await post(
+      body({
+        fCnt: 7,
+        devEui: '0080E115000ABCDF',
+        receivedAt: T_LATE,
+        payload: report({ deviceId: DEVICE_ID_2, batMv: 3600, still: false }),
+      }),
+    );
+
+    const now = store.listTagGatewayLinks(ORG, 0, Number.MAX_SAFE_INTEGER);
+    expect(now.map((l) => [l.tagId, l.gatewayId, l.rssi])).toEqual([
+      ['01A2ABCD', 'gw-0', -95],
+      ['07C31234', 'gw-0', -97],
+    ]);
+    expect(now[0]).toMatchObject({ lat: -33.9, lon: 18.8 });
+
+    // As of the first slot, tag 1's first uplink (both gateways) is its newest.
+    const then = store.listTagGatewayLinks(ORG, 0, T_EARLY);
+    expect(then.map((l) => [l.tagId, l.gatewayId])).toEqual([
+      ['01A2ABCD', 'gw-1'],
+      ['01A2ABCD', 'gw-0'],
+    ]);
+    expect(store.listTagGatewayLinks('org-b', 0, Number.MAX_SAFE_INTEGER)).toEqual([]);
+  });
+
+  it('lists uplinks one by one, newest first, for whitelisted tags only', async () => {
+    store.addOrgTags(ORG, ['01A2ABCD']);
+    await post(uplinkBody({ fCnt: 1, receivedAt: T_EARLY, rssi: [-100, -90] }));
+    await post(uplinkBody({ fCnt: 2, receivedAt: T_LATE }));
+    await post(
+      uplinkBody({ fCnt: 9, devEui: '0080E115000ABCDF', receivedAt: T_LATE, payload: report({ deviceId: DEVICE_ID_2, batMv: 3600, still: false }) }),
+    );
+
+    const rows = store.listLoRaWanUplinks(ORG, 10);
+    // Both of tag 1's uplinks land in the same slot, but stay two rows; tag 2 is not whitelisted.
+    expect(rows.map((r) => [r.tagId, r.receivedAt, r.bracketAt, r.gatewayCount])).toEqual([
+      ['01A2ABCD', T_LATE, BOUNDARY, 1],
+      ['01A2ABCD', T_EARLY, BOUNDARY, 2],
+    ]);
+    expect(new Set(rows.map((r) => r.key)).size).toBe(2);
+    expect(store.listLoRaWanUplinks(ORG, 10, T_LATE).map((r) => r.receivedAt)).toEqual([T_EARLY]);
+    expect(store.hasTtnApplication(ORG)).toBe(true);
+    expect(store.hasTtnApplication('org-b')).toBe(false);
+  });
+
   it('stores an uplink as a basic-mode reading in its slot round', async () => {
     const bus = createLiveBus();
     const seen: LiveEvent[] = [];

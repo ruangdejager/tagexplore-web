@@ -1,5 +1,12 @@
 import { useEffect, useRef, useState } from 'react';
-import { checkedInTagIds, DISCOVERY_WINDOWS, type DiscoveryCountPoint, type DiscoveryWindow, type TagSnapshot } from '@tagexplore/core';
+import {
+  checkedInTagIds,
+  DISCOVERY_WINDOWS,
+  type DiscoveryCountPoint,
+  type DiscoveryWindow,
+  type LoRaWanUplinkRow,
+  type TagSnapshot,
+} from '@tagexplore/core';
 import * as api from '../api.js';
 
 interface Props {
@@ -25,6 +32,14 @@ interface Props {
    *  the live/latest state, which is also what the LIVE badge reflects. */
   historyAt: number | null;
   onSelectHistory: (bracketAt: number) => void;
+  /**
+   * Tags report over TTN one uplink at a time, each on its own schedule, so
+   * grouping them into rounds says nothing: the history lists every uplink
+   * on its own instead, and picking one shows the map as of it with its tag
+   * selected.
+   */
+  lorawan?: boolean;
+  onSelectTag?: (tagId: string) => void;
   onGoLive: () => void;
   /** The live latest reading's bracket, from the tag snapshots. Not shown —
    *  it only tells this panel a new round has landed and it should refetch. */
@@ -64,6 +79,19 @@ function timestamp(ms: number): string {
   return new Date(ms).toLocaleString('en-ZA', { timeZone: 'Africa/Johannesburg', hour12: false });
 }
 
+/** Day, month and time to the second — short enough to leave an uplink row room for its tag. */
+function shortTimestamp(ms: number): string {
+  return new Date(ms).toLocaleString('en-ZA', {
+    timeZone: 'Africa/Johannesburg',
+    hour12: false,
+    day: '2-digit',
+    month: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+    second: '2-digit',
+  });
+}
+
 /** e.g. `1m26s`, or `59s` under a minute. What the number *measures* depends on
  *  how the round arrived — the firmware's own campaign timer on a pushed round,
  *  the old bracket-to-last-block estimate on a scraped one. */
@@ -89,6 +117,8 @@ export function CountPanel({
   onWindowChange,
   historyAt,
   onSelectHistory,
+  lorawan = false,
+  onSelectTag,
   onGoLive,
   latestDiscoveryAt,
   excludeDeviceImeis,
@@ -112,6 +142,8 @@ export function CountPanel({
   // row shows — the arrival time for a pushed round — and so it moves on a
   // round that heard no whitelisted tag too.
   const [latest, setLatest] = useState<DiscoveryCountPoint | null>(null);
+  // A TTN organisation's newest uplink, for the time beside LIVE.
+  const [latestUplinkAt, setLatestUplinkAt] = useState<number | null>(null);
 
   const count = checkedInTagIds(snapshots, windowChoice, now).size;
 
@@ -166,6 +198,14 @@ export function CountPanel({
   // row's own count too.
   useEffect(() => {
     let cancelled = false;
+    if (lorawan) {
+      api
+        .fetchLoRaWanUplinks(orgId, 1)
+        .then((res) => !cancelled && setLatestUplinkAt(res.uplinks[0]?.receivedAt ?? null))
+        .catch(() => {});
+    } else {
+      setLatestUplinkAt(null);
+    }
     api
       .fetchDiscoveryCounts(orgId, 1, excludeDeviceImeis)
       .then((res) => {
@@ -175,7 +215,7 @@ export function CountPanel({
     return () => {
       cancelled = true;
     };
-  }, [latestDiscoveryAt, liveNonce, orgId, excludeDeviceImeis]);
+  }, [latestDiscoveryAt, liveNonce, orgId, excludeDeviceImeis, lorawan]);
 
   // A different org or device filter changes every row's count, so the list
   // starts over from the newest page rather than patching what's loaded.
@@ -217,7 +257,11 @@ export function CountPanel({
   return (
     <div className="card count-panel">
       <div className="live-status">
-        {latest !== null && (
+        {lorawan && latestUplinkAt !== null ? (
+          <span className="live-at" title="When the latest uplink arrived">
+            {timestamp(latestUplinkAt)}
+          </span>
+        ) : latest !== null && (
           <span
             className="live-at"
             title={
@@ -268,7 +312,19 @@ export function CountPanel({
         {showHistory ? 'Hide history' : 'Count history'}
       </button>
 
-      {showHistory && (
+      {showHistory && lorawan && (
+        <UplinkHistory
+          orgId={orgId}
+          liveNonce={liveNonce}
+          historyAt={historyAt}
+          onSelect={(u) => {
+            onSelectHistory(u.bracketAt);
+            onSelectTag?.(u.tagId);
+          }}
+        />
+      )}
+
+      {showHistory && !lorawan && (
         <div className="count-history" onScroll={onHistoryScroll}>
           {historyLoading ? (
             <div className="empty" style={{ padding: '10px 0' }}>
@@ -322,6 +378,124 @@ export function CountPanel({
             </div>
           )}
         </div>
+      )}
+    </div>
+  );
+}
+
+/**
+ * A TTN organisation's count history: every uplink of a whitelisted tag on
+ * its own row, newest first — time, tag, and how strongly and by how many
+ * gateways it was heard.
+ */
+function UplinkHistory({
+  orgId,
+  liveNonce,
+  historyAt,
+  onSelect,
+}: {
+  orgId: string | null;
+  liveNonce: number;
+  historyAt: number | null;
+  onSelect: (uplink: LoRaWanUplinkRow) => void;
+}): JSX.Element {
+  const [rows, setRows] = useState<LoRaWanUplinkRow[] | null>(null);
+  const [hasMore, setHasMore] = useState(true);
+  const [loadingMore, setLoadingMore] = useState(false);
+  const [activeKey, setActiveKey] = useState<string | null>(null);
+  const generation = useRef(0);
+
+  useEffect(() => {
+    generation.current += 1;
+    setRows(null);
+    setHasMore(true);
+  }, [orgId]);
+
+  // New uplinks only touch the top: refresh the first page and keep older
+  // pages already scrolled into view.
+  useEffect(() => {
+    const gen = generation.current;
+    api
+      .fetchLoRaWanUplinks(orgId, HISTORY_PAGE)
+      .then((res) => {
+        if (gen !== generation.current) return;
+        setRows((prev) => {
+          const pageOldest = res.uplinks[res.uplinks.length - 1]?.receivedAt;
+          if (!prev || pageOldest === undefined || res.uplinks.length < HISTORY_PAGE) return res.uplinks;
+          return [...res.uplinks, ...prev.filter((u) => u.receivedAt < pageOldest)];
+        });
+        if (res.uplinks.length < HISTORY_PAGE) setHasMore(false);
+      })
+      .catch(() => setRows((prev) => prev ?? []));
+  }, [orgId, liveNonce]);
+
+  // Back to live clears the picked row.
+  useEffect(() => {
+    if (historyAt === null) setActiveKey(null);
+  }, [historyAt]);
+
+  const loadMore = (): void => {
+    const oldest = rows?.[rows.length - 1]?.receivedAt;
+    if (oldest === undefined || !hasMore || loadingMore) return;
+    const gen = generation.current;
+    setLoadingMore(true);
+    api
+      .fetchLoRaWanUplinks(orgId, HISTORY_PAGE, oldest)
+      .then((res) => {
+        if (gen !== generation.current) return;
+        setRows((prev) => {
+          const tail = prev?.[prev.length - 1]?.receivedAt ?? Infinity;
+          return [...(prev ?? []), ...res.uplinks.filter((u) => u.receivedAt < tail)];
+        });
+        setHasMore(res.uplinks.length === HISTORY_PAGE);
+      })
+      .catch(() => {})
+      .finally(() => setLoadingMore(false));
+  };
+
+  return (
+    <div
+      className="count-history"
+      onScroll={(e) => {
+        const el = e.currentTarget;
+        if (el.scrollTop + el.clientHeight >= el.scrollHeight - LOAD_MORE_THRESHOLD) loadMore();
+      }}
+    >
+      {rows === null ? (
+        <div className="empty" style={{ padding: '10px 0' }}>
+          Loading…
+        </div>
+      ) : rows.length === 0 ? (
+        <div className="empty" style={{ padding: '10px 0' }}>
+          No uplinks yet.
+        </div>
+      ) : (
+        <>
+          {rows.map((u) => (
+            <div key={u.key} className={`count-history-row${u.key === activeKey && historyAt !== null ? ' active' : ''}`}>
+              <button
+                type="button"
+                className="count-history-pick uplink"
+                onClick={() => {
+                  setActiveKey(u.key);
+                  onSelect(u);
+                }}
+                title={`${u.label ? `${u.tagId} · ${u.label}` : u.tagId} — heard by ${u.gatewayCount} gateway${
+                  u.gatewayCount === 1 ? '' : 's'
+                }${u.rssi !== null ? `, best ${u.rssi} dBm` : ''}. Click to show the map as of this uplink.`}
+              >
+                <span>{shortTimestamp(u.receivedAt)}</span>
+                <span className="count-history-tag">{u.label ?? u.tagId}</span>
+                <span className="count-history-count">{u.rssi !== null ? `${u.rssi}` : '—'}</span>
+              </button>
+            </div>
+          ))}
+          {loadingMore && (
+            <div className="empty" style={{ padding: '6px 0' }}>
+              Loading more…
+            </div>
+          )}
+        </>
       )}
     </div>
   );

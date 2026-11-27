@@ -15,6 +15,8 @@ import type {
   DiscoverySource,
   AlertHistoryEntry,
   GatewayReception,
+  TagGatewayLink,
+  LoRaWanUplinkRow,
   LoRaWanGateway,
   ManualGatewayRow,
   ModeMismatchRow,
@@ -1131,7 +1133,11 @@ export class Store {
    * or it has a TTN application mapped to it.
    */
   isLoRaWanOrg(orgId: string): boolean {
-    if (this.getOrgDiscoveryMode(orgId) === 'basic') return true;
+    return this.getOrgDiscoveryMode(orgId) === 'basic' || this.hasTtnApplication(orgId);
+  }
+
+  /** Whether any TTN application feeds this organisation: its tags then report one uplink at a time. */
+  hasTtnApplication(orgId: string): boolean {
     const row = this.db
       .prepare(
         `SELECT 1 FROM ttn_applications a JOIN devices d ON d.imei = a.device_imei WHERE d.org_id = ? LIMIT 1`,
@@ -1417,6 +1423,72 @@ export class Store {
       rssi: finiteOrNull(r['rssi']),
       snr: finiteOrNull(r['snr']),
       receivedAt: Number(r['received_at']),
+    }));
+  }
+
+  /**
+   * For each tag, the gateways that heard its newest uplink received in
+   * [`from`, `to`] — what link view draws a LoRaWAN tag's pulse to. Browsing
+   * a past round passes that round as `to`, so the lines are the ones that
+   * stood then.
+   */
+  listTagGatewayLinks(orgId: string, from: number, to: number): TagGatewayLink[] {
+    const rows = this.db
+      .prepare(
+        `WITH latest AS (
+           SELECT tag_id, dev_eui, f_cnt, bracket_at FROM (
+             SELECT ug.tag_id, ug.dev_eui, ug.f_cnt, ug.bracket_at,
+                    ROW_NUMBER() OVER (PARTITION BY ug.tag_id ORDER BY ug.received_at DESC) rn
+               FROM ttn_uplink_gateways ug JOIN devices d ON d.imei = ug.device_imei
+              WHERE d.org_id = :org AND ug.received_at BETWEEN :from AND :to
+           ) WHERE rn = 1
+         )
+         SELECT ug.tag_id, ug.gateway_id, ug.rssi, ug.snr, ug.received_at, m.name,
+                COALESCE(m.lat, g.lat) AS lat, COALESCE(m.lon, g.lon) AS lon
+           FROM latest l
+           JOIN ttn_uplink_gateways ug
+             ON ug.dev_eui = l.dev_eui AND ug.f_cnt = l.f_cnt AND ug.bracket_at = l.bracket_at
+           LEFT JOIN ttn_gateways g ON g.gateway_id = ug.gateway_id
+           LEFT JOIN manual_gateways m ON m.org_id = :org AND m.gateway_id = ug.gateway_id
+          ORDER BY ug.tag_id, ug.rssi DESC`,
+      )
+      .all({ org: orgId, from, to }) as Array<Record<string, unknown>>;
+    return rows.map((r) => ({
+      tagId: String(r['tag_id']),
+      gatewayId: String(r['gateway_id']),
+      name: typeof r['name'] === 'string' ? r['name'] : null,
+      lat: finiteOrNull(r['lat']),
+      lon: finiteOrNull(r['lon']),
+      rssi: finiteOrNull(r['rssi']),
+      snr: finiteOrNull(r['snr']),
+      receivedAt: Number(r['received_at']),
+    }));
+  }
+
+  /**
+   * The organisation's stored LoRaWAN uplinks of whitelisted tags, newest
+   * first, one row each. `before` (a `receivedAt`) pages further back.
+   */
+  listLoRaWanUplinks(orgId: string, limit = 50, before?: number): LoRaWanUplinkRow[] {
+    const rows = this.db
+      .prepare(
+        `SELECT u.dev_eui, u.f_cnt, u.bracket_at, u.tag_id, u.received_at, u.rssi, u.gateway_count, ot.label
+           FROM ttn_uplinks u
+           JOIN devices d ON d.imei = u.device_imei
+           JOIN org_tags ot ON ot.org_id = d.org_id AND ot.tag_id = u.tag_id
+          WHERE d.org_id = :org AND (:before IS NULL OR u.received_at < :before)
+          ORDER BY u.received_at DESC, u.tag_id ASC
+          LIMIT :limit`,
+      )
+      .all({ org: orgId, before: before ?? null, limit }) as Array<Record<string, unknown>>;
+    return rows.map((r) => ({
+      key: `${String(r['dev_eui'])}:${Number(r['f_cnt'])}:${Number(r['bracket_at'])}`,
+      receivedAt: Number(r['received_at']),
+      bracketAt: Number(r['bracket_at']),
+      tagId: String(r['tag_id']),
+      label: typeof r['label'] === 'string' && r['label'] !== '' ? r['label'] : null,
+      rssi: finiteOrNull(r['rssi']),
+      gatewayCount: Number(r['gateway_count']),
     }));
   }
 

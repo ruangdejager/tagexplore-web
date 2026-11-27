@@ -1937,3 +1937,41 @@ input:focus {
   width: 12px;
   height: 12px;
 }
+
+/* A gateway an admin placed by hand: about a public gateway's size, but
+   filled and square, so it reads as ours without matching the hollow round
+   public ones or the larger gateways that report their own position. */
+.gateway-icon.manual {
+  width: 18px;
+  height: 18px;
+  border: 1.5px solid #fff;
+  border-radius: 4px;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.45);
+}
+
+.gateway-icon.manual svg {
+  width: 13px;
+  height: 13px;
+}
+
+/* LoRaWAN count history: one uplink per row — time, tag, best RSSI. */
+.count-history-row.uplink {
+  grid-template-columns: auto minmax(0, 1fr) 40px;
+}
+
+.count-history-row.uplink .count-history-tag {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* The gateways that heard a tag's newest LoRaWAN uplink, in its card. */
+.gateway-list {
+  display: grid;
+  gap: 2px;
+}
+
+.gateway-list .small {
+  margin-left: 6px;
+  color: var(--ink-dim);
+}

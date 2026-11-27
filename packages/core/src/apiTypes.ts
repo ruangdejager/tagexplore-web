@@ -152,6 +152,32 @@ export interface GatewayReception {
 }
 
 /**
+ * A gateway that heard a tag's newest LoRaWAN uplink — what link view draws
+ * from the tag to the gateway in a LoRaWAN organisation, where there is no
+ * reader or mesh relay to draw from.
+ */
+export interface TagGatewayLink extends GatewayReception {
+  tagId: string;
+}
+
+/**
+ * One stored LoRaWAN uplink, uncollapsed: a LoRaWAN tag reports on its own
+ * schedule rather than in a shared discovery round, so its count history lists
+ * each message as it came in instead of grouping them.
+ */
+export interface LoRaWanUplinkRow {
+  /** Unique per uplink: dev EUI, frame counter and slot. */
+  key: string;
+  receivedAt: number;
+  /** The slot the reading was stored under — what the map browses to for this uplink. */
+  bracketAt: number;
+  tagId: string;
+  label: string | null;
+  rssi: number | null;
+  gatewayCount: number;
+}
+
+/**
  * How a reader's readings arrive, as an admin sets it. `'auto'` decides from
  * whether the unit has actually pushed recently, which is what lets a fleet
  * migrate to push ingest without anyone visiting each device — and what makes
