@@ -485,6 +485,47 @@ export function createAdminApi(deps: AdminDeps): Hono<Env> {
     return c.json({ gateway: deps.store.getManualGateway(id) }, 201);
   });
 
+  /**
+   * Places a list of gateways (read from a CSV in the browser) on one
+   * organisation's map. Rows that would fail `POST /gateways` are skipped
+   * and reported, as is a repeat of a gateway id earlier in the list; the
+   * rest go in together. See `Store.importManualGateways` for how a row
+   * matches one already placed.
+   */
+  api.post('/gateways/import', async (c) => {
+    const body = (await c.req.json().catch(() => ({}))) as Record<string, unknown>;
+    const orgId = typeof body['orgId'] === 'string' ? body['orgId'] : '';
+    if (!deps.store.getOrg(orgId)) return c.json({ error: 'No organisation with that id.' }, 404);
+    const list = body['gateways'];
+    if (!Array.isArray(list) || list.length === 0) return c.json({ error: 'gateways must be a non-empty list.' }, 400);
+    if (list.length > 2000) return c.json({ error: 'At most 2000 gateways per import.' }, 400);
+
+    const accepted: Array<{ name: string; gatewayId: string | null; lat: number; lon: number }> = [];
+    const skipped: Array<{ name: string; reason: string }> = [];
+    const seenIds = new Set<string>();
+    for (const item of list) {
+      const raw = item !== null && typeof item === 'object' ? (item as Record<string, unknown>) : {};
+      const label = typeof raw['name'] === 'string' && raw['name'].trim() ? raw['name'].trim() : '(no name)';
+      const parsed = parseGatewayBody({ ...raw, orgId, gatewayId: raw['gatewayId'] ?? null }, true);
+      if ('error' in parsed) {
+        skipped.push({ name: label, reason: parsed.error });
+        continue;
+      }
+      const { name, gatewayId, lat, lon } = parsed as Required<GatewayFields>;
+      if (gatewayId) {
+        if (seenIds.has(gatewayId)) {
+          skipped.push({ name, reason: `Gateway ${gatewayId} appears earlier in the list.` });
+          continue;
+        }
+        seenIds.add(gatewayId);
+      }
+      accepted.push({ name, gatewayId: gatewayId ?? null, lat, lon });
+    }
+
+    const counts = deps.store.importManualGateways(orgId, accepted, () => nanoid(12));
+    return c.json({ ...counts, skipped });
+  });
+
   api.patch('/gateways/:id', async (c) => {
     const id = c.req.param('id');
     const current = deps.store.getManualGateway(id);

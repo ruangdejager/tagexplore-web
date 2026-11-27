@@ -1,5 +1,12 @@
 import { Fragment, useCallback, useEffect, useState } from 'react';
-import { describeSchedule, formatAge, formatMinuteOfDay, parseMinuteOfDay, shortDeviceId } from '@tagexplore/core';
+import {
+  describeSchedule,
+  formatAge,
+  formatMinuteOfDay,
+  parseGatewayCsv,
+  parseMinuteOfDay,
+  shortDeviceId,
+} from '@tagexplore/core';
 import * as api from '../api.js';
 import { IdentityCell, IdentityEvidenceRow, pushStatusClass } from './DeviceIdentity.js';
 import { formatLatLon, parseLatLon } from './GatewayModal.js';
@@ -258,6 +265,7 @@ function ManualGateways({ orgs, run }: { orgs: OrganisationRow[]; run: Run }): J
   const [gatewayId, setGatewayId] = useState('');
   const [coords, setCoords] = useState('');
   const [formError, setFormError] = useState<string | null>(null);
+  const [importReport, setImportReport] = useState<string[] | null>(null);
 
   const reload = useCallback(() => {
     api
@@ -322,6 +330,55 @@ function ManualGateways({ orgs, run }: { orgs: OrganisationRow[]; run: Run }): J
         </button>
       </form>
       {formError && <p className="modal-error">{formError}</p>}
+
+      <div className="admin-form">
+        <label>
+          Import CSV into {orgs.find((o) => o.id === chosenOrg)?.name ?? 'the organisation above'}
+          <input
+            type="file"
+            accept=".csv,text/csv"
+            onChange={(e) => {
+              const input = e.target;
+              const file = input.files?.[0];
+              input.value = '';
+              if (!file) return;
+              setImportReport(null);
+              void file.text().then((text) => {
+                const parsed = parseGatewayCsv(text);
+                const orgName = orgs.find((o) => o.id === chosenOrg)?.name ?? chosenOrg;
+                if (parsed.rows.length === 0) {
+                  setImportReport(['No gateways read from that file.', ...parsed.errors]);
+                  return;
+                }
+                const unreadable = parsed.errors.length > 0 ? ` ${parsed.errors.length} line(s) could not be read.` : '';
+                if (!window.confirm(`Place ${parsed.rows.length} gateways from ${file.name} on the ${orgName} map?${unreadable}`)) return;
+                void run(async () => {
+                  const res = await api.importManualGateways({
+                    orgId: chosenOrg,
+                    gateways: parsed.rows.map(({ name: n, gatewayId: g, lat, lon }) => ({ name: n, gatewayId: g, lat, lon })),
+                  });
+                  setImportReport([
+                    `${orgName}: ${res.created} added, ${res.updated} updated, ${res.unchanged} unchanged, ${res.skipped.length + parsed.errors.length} skipped.`,
+                    ...parsed.errors,
+                    ...res.skipped.map((s) => `${s.name}: ${s.reason}`),
+                  ]);
+                }).then(reload);
+              });
+            }}
+          />
+        </label>
+      </div>
+      <p className="modal-hint">
+        Columns by header: <code>label</code> or <code>name</code>, <code>latitude</code>, <code>longitude</code>, and
+        optionally <code>gateway_id</code>. Importing again updates gateways already placed instead of adding them twice.
+      </p>
+      {importReport && (
+        <ul className="modal-hint">
+          {importReport.map((line, i) => (
+            <li key={i}>{line}</li>
+          ))}
+        </ul>
+      )}
 
       {rows.length > 0 && (
         <table className="admin-table">

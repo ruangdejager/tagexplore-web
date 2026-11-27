@@ -17,6 +17,9 @@
  * formatter in `docs/ttn-uplink-formatter.js` is for looking at traffic only,
  * and nothing here depends on `decoded_payload` being present or right.
  *
+ * FPort 2 carries an LSM100A GNSS tracker's report instead — another tag
+ * entirely, stored the same way; see `lsm100a.ts`.
+ *
  * Payload, FPort 1, big endian, 8 or 20 bytes:
  *
  *   [0..3]   deviceId   uint32  the tag's mesh/LoRa id
@@ -32,6 +35,7 @@ import { formatTagId, type TagReading } from '@tagexplore/core';
 import type { ReadingInput, Store, TtnGatewayInput } from '../db/index.js';
 import type { LiveBus } from '../events/bus.js';
 import { admitDiscovery } from './discoveryMode.js';
+import { decodeLsm100aReport, LSM100A_FPORT, lsm100aToTagReading } from './lsm100a.js';
 
 export const TTN_REPORT_FPORT = 1;
 const LEN_BASE = 8;
@@ -259,7 +263,7 @@ export function parseTtnWebhook(body: unknown, fallbackNowMs: number): WebhookPa
   // An uplink with no application payload (a MAC-only frame) has no FPort.
   const fPort = int(uplink['f_port']);
   if (fPort === null) return { kind: 'ignored', reason: 'no f_port (MAC-only uplink)', ...who };
-  if (fPort !== TTN_REPORT_FPORT) return { kind: 'ignored', reason: `f_port ${fPort}`, ...who };
+  if (fPort !== TTN_REPORT_FPORT && fPort !== LSM100A_FPORT) return { kind: 'ignored', reason: `f_port ${fPort}`, ...who };
 
   const devEui = str(ids?.['dev_eui']);
   if (!devEui || !/^[0-9A-Fa-f]{16}$/.test(devEui)) {
@@ -328,6 +332,27 @@ export interface TtnStoreResult {
 }
 
 /**
+ * Decodes an uplink's payload by its FPort: 1 is an frtag3 report, 2 an
+ * LSM100A tracker's (see `lsm100a.ts`).
+ */
+export function decodeUplinkTag(uplink: TtnUplink): { ok: true; tag: TagReading } | { ok: false; error: string } {
+  // A gateway always reports an RSSI, so this is a body without rx_metadata
+  // (a simulated uplink from the console, say). Stored rather than refused —
+  // the reading itself is fine — with 0, which no real link reports.
+  const rssi = Math.round(uplink.bestRssi ?? 0);
+  if (uplink.fPort === LSM100A_FPORT) {
+    const decoded = decodeLsm100aReport(uplink.payload);
+    if (!decoded.ok) return decoded;
+    const tag = lsm100aToTagReading(decoded.report, uplink.devEui, rssi);
+    return tag ? { ok: true, tag } : { ok: false, error: 'dev_eui is not a usable tag id.' };
+  }
+  const decoded = decodeLoRaWanReport(uplink.payload);
+  if (!decoded.ok) return decoded;
+  const tag = reportToTagReading(decoded.report, rssi);
+  return tag ? { ok: true, tag } : { ok: false, error: 'deviceId is not a usable tag id.' };
+}
+
+/**
  * Decodes and stores one uplink against its application's virtual reader.
  * Whitelisting is not checked: like a mesh reading, an unlisted tag is stored
  * and shows up in the unclaimed-tag queue until an admin claims it.
@@ -336,14 +361,9 @@ export function storeTtnUplink(store: Store, uplink: TtnUplink, bus?: LiveBus): 
   const app = store.getTtnApplication(uplink.applicationId);
   if (!app) return { outcome: 'unknown-application' };
 
-  const decoded = decodeLoRaWanReport(uplink.payload);
+  const decoded = decodeUplinkTag(uplink);
   if (!decoded.ok) return { outcome: 'malformed', error: decoded.error };
-
-  // A gateway always reports an RSSI, so this is a body without rx_metadata
-  // (a simulated uplink from the console, say). Stored rather than refused —
-  // the reading itself is fine — with 0, which no real link reports.
-  const tag = reportToTagReading(decoded.report, Math.round(uplink.bestRssi ?? 0));
-  if (!tag) return { outcome: 'malformed', error: 'deviceId is not a usable tag id.' };
+  const tag = decoded.tag;
 
   // A LoRaWAN report is basic-mode by construction: the tag's own battery and
   // fix, with no mesh behind it.

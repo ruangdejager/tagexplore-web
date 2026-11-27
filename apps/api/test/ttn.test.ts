@@ -271,7 +271,7 @@ describe('parseTtnWebhook', () => {
   });
 
   it('ignores another FPort', () => {
-    expect(parseTtnWebhook(uplinkBody({ fPort: 2 }), 0)).toMatchObject({ kind: 'ignored', reason: 'f_port 2' });
+    expect(parseTtnWebhook(uplinkBody({ fPort: 3 }), 0)).toMatchObject({ kind: 'ignored', reason: 'f_port 3' });
   });
 });
 
@@ -318,7 +318,7 @@ describe('POST /api/ingest/ttn', () => {
   });
 
   it('acknowledges and ignores another FPort', async () => {
-    const res = await post(uplinkBody({ fPort: 2 }));
+    const res = await post(uplinkBody({ fPort: 3 }));
     expect(res.status).toBe(200);
     expect(await res.json()).toMatchObject({ ok: true, outcome: 'ignored' });
     expect(readings()).toHaveLength(0);

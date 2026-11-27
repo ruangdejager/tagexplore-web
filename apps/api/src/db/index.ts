@@ -1343,6 +1343,50 @@ export class Store {
     this.db.prepare('DELETE FROM manual_gateways WHERE id = ?').run(id);
   }
 
+  /**
+   * Places a batch of gateways on one organisation's map in one transaction,
+   * so importing the same list again moves and renames rather than
+   * duplicates. A row matches an existing gateway by TTN gateway id, or, with
+   * no id, by name among the organisation's gateways that have none.
+   */
+  importManualGateways(
+    orgId: string,
+    rows: Array<{ name: string; gatewayId: string | null; lat: number; lon: number }>,
+    newId: () => string,
+  ): { created: number; updated: number; unchanged: number } {
+    const existing = this.listManualGateways(orgId);
+    const counts = { created: 0, updated: 0, unchanged: 0 };
+    const insert = this.db.prepare(
+      'INSERT INTO manual_gateways (id, org_id, name, gateway_id, lat, lon, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)',
+    );
+    const update = this.db.prepare('UPDATE manual_gateways SET name = ?, lat = ?, lon = ? WHERE id = ?');
+    this.db.exec('BEGIN');
+    try {
+      for (const row of rows) {
+        const match = existing.find((g) =>
+          row.gatewayId ? g.gatewayId === row.gatewayId : g.gatewayId === null && g.name === row.name,
+        );
+        if (!match) {
+          const id = newId();
+          insert.run(id, orgId, row.name, row.gatewayId, row.lat, row.lon, Date.now());
+          existing.push({ id, orgId, orgName: null, name: row.name, gatewayId: row.gatewayId, lat: row.lat, lon: row.lon, createdAt: 0 });
+          counts.created++;
+        } else if (match.name !== row.name || match.lat !== row.lat || match.lon !== row.lon) {
+          update.run(row.name, row.lat, row.lon, match.id);
+          Object.assign(match, { name: row.name, lat: row.lat, lon: row.lon });
+          counts.updated++;
+        } else {
+          counts.unchanged++;
+        }
+      }
+      this.db.exec('COMMIT');
+    } catch (err) {
+      this.db.exec('ROLLBACK');
+      throw err;
+    }
+    return counts;
+  }
+
   /** Every gateway that heard the tag's newest stored uplink in this organisation, strongest first. */
   listTagGatewayReceptions(orgId: string, tagId: string): GatewayReception[] {
     const latest = this.db

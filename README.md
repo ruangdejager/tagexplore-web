@@ -162,8 +162,20 @@ that heard the uplink. The tag id is the full 32-bit `deviceId` as 8 hex
 digits, zero-padded (`01A2ABCD`) — the same string the mesh paths store for
 that tag (see *Tag ids* above).
 
+**LSM100A trackers on FPort 2.** A second kind of tag shares the endpoint: the
+LSM100A GNSS trackers (third-party R&D units, firmware 1.0.x) send a 39-byte
+report on FPort 2, format byte `0x06`, every 15 minutes but not aligned to the
+quarter hour. It is decoded in `apps/api/src/ingest/lsm100a.ts`, whose header
+lists the full layout. The stored reading takes battery mV, the last known
+position (int32 × 1e-7°; (0, 0) means none yet), its age as the GPS age, and
+the firmware patch. There is no motion flag, so movement state is null.
+Solar mV, temperature and the GNSS diagnostics are decoded but not stored. The
+payload names no tag, so the tag id is the low 32 bits of the DevEUI
+(`0080E11506B71DF1` → `06B71DF1`). Any other FPort 2 shape is refused as
+malformed.
+
 Responses: 200 for stored, duplicate, or deliberately ignored (join accepts
-and other messages without `uplink_message`, other FPorts) so TTS has nothing
+and other messages without `uplink_message`, FPorts other than 1 and 2) so TTS has nothing
 to retry; 401 for a missing or wrong token; 400 malformed; 422 unmapped
 application. TTS marks a webhook unhealthy after repeated failures and pauses
 it for a while, so a run of 4xx (an unmapped application, say) is worth

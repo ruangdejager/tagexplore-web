@@ -689,6 +689,35 @@ describe('hand-placed LoRaWAN gateways', () => {
   it('is admin-only', async () => {
     const other = await signup('shepherd');
     expect((await post('/api/admin/gateways', { orgId, name: 'X', lat: -33.9, lon: 18.8 }, other)).status).toBe(403);
+    expect((await post('/api/admin/gateways/import', { orgId, gateways: [{ name: 'X', lat: -33.9, lon: 18.8 }] }, other)).status).toBe(403);
+  });
+
+  it('imports a list, skipping bad rows and repeated ids, and updates on a second import', async () => {
+    const gateways = [
+      { name: 'BHB', gatewayId: 'zz2-mikrotik-0001-bhb-01', lat: -23.5798, lon: 30.1433 },
+      { name: 'Zaagkuil Tower', gatewayId: null, lat: -23.5613, lon: 30.1503 },
+      { name: 'WP Nethouse Office', gatewayId: 'zz2-mikrotik-0082-wpnethouse-01', lat: -22.8933, lon: 29.612 },
+      { name: 'Waterpoort Net House', gatewayId: 'zz2-mikrotik-0082-wpnethouse-01', lat: -22.8933, lon: 29.6121 },
+      { name: 'Nowhere', gatewayId: 'gw-x', lat: 0, lon: 0 },
+    ];
+    const first = await post('/api/admin/gateways/import', { orgId, gateways }, cookie);
+    expect(first.status).toBe(200);
+    expect(await first.json()).toEqual({
+      created: 3,
+      updated: 0,
+      unchanged: 0,
+      skipped: [
+        { name: 'Waterpoort Net House', reason: expect.stringContaining('earlier in the list') },
+        { name: 'Nowhere', reason: expect.stringContaining('real position') },
+      ],
+    });
+
+    // Again, with BHB moved: matched by gateway id, and the id-less one by name.
+    const moved = gateways.slice(0, 3).map((g) => (g.name === 'BHB' ? { ...g, lat: -23.58 } : g));
+    const second = await post('/api/admin/gateways/import', { orgId, gateways: moved }, cookie);
+    expect(await second.json()).toEqual({ created: 0, updated: 1, unchanged: 2, skipped: [] });
+    expect(store.listManualGateways(orgId)).toHaveLength(3);
+    expect(store.findManualGatewayByGatewayId(orgId, 'zz2-mikrotik-0001-bhb-01')).toMatchObject({ lat: -23.58 });
   });
 });
 

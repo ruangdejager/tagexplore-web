@@ -319,6 +319,18 @@ export const updateManualGateway = (
 ): Promise<{ gateway: ManualGatewayRow }> =>
   request(`/api/admin/gateways/${encodeURIComponent(id)}`, { method: 'PATCH', ...json(patch) });
 
+export interface GatewayImportResult {
+  created: number;
+  updated: number;
+  unchanged: number;
+  skipped: Array<{ name: string; reason: string }>;
+}
+
+export const importManualGateways = (input: {
+  orgId: string;
+  gateways: Array<{ name: string; gatewayId: string | null; lat: number; lon: number }>;
+}): Promise<GatewayImportResult> => request('/api/admin/gateways/import', { method: 'POST', ...json(input) });
+
 export const deleteManualGateway = (id: string): Promise<{ ok: true }> =>
   request(`/api/admin/gateways/${encodeURIComponent(id)}`, { method: 'DELETE' });
 
