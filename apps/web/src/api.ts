@@ -9,10 +9,16 @@ import type {
   DiscoveryDetail,
   DiscoveryReadingDetail,
   DiscoveryRoundDetail,
+  DiscoveryMode,
   DiscoverySource,
+  GatewayReception,
   GeofenceRegion,
   GpsPoint,
   IngestRunRow,
+  LoRaWanGateway,
+  ManualGatewayRow,
+  ModeMismatchRow,
+  PublicGateway,
   LinkReading,
   OrgAccessRequestRow,
   OrgTagRow,
@@ -26,6 +32,12 @@ import type {
 } from '@tagexplore/core';
 
 export type {
+  DiscoveryMode,
+  GatewayReception,
+  LoRaWanGateway,
+  ManualGatewayRow,
+  ModeMismatchRow,
+  PublicGateway,
   TtnApplicationRow,
   AuthUser,
   BatterySeries,
@@ -230,6 +242,29 @@ export const fetchAlertHistory = (
 export const fetchGeofences = (orgId: string | null): Promise<{ geofences: GeofenceRegion[] }> =>
   request(scoped('/api/geofences', orgId));
 
+/** The organisation's discovery mode, and what was refused for being in the other one. */
+export const fetchDiscoveryMode = (
+  orgId: string | null,
+): Promise<{ mode: DiscoveryMode | null; mismatches: ModeMismatchRow[]; lorawan: boolean; publicGateways: boolean }> =>
+  request(scoped('/api/discovery-mode', orgId));
+
+/** Public LoRaWAN gateways (Packet Broker) within `radiusM` of a point — what the map is showing. */
+export const fetchPublicGateways = (
+  orgId: string | null,
+  lat: number,
+  lon: number,
+  radiusM: number,
+): Promise<{ gateways: PublicGateway[]; truncated: boolean }> =>
+  request(scoped('/api/public-gateways', orgId, { lat: lat.toFixed(5), lon: lon.toFixed(5), radius: Math.round(radiusM) }));
+
+/** LoRaWAN gateways that heard this organisation's tags lately. */
+export const fetchGateways = (orgId: string | null, days = 7): Promise<{ gateways: LoRaWanGateway[] }> =>
+  request(scoped('/api/gateways', orgId, { days }));
+
+/** The gateways that heard one tag's newest LoRaWAN uplink. */
+export const fetchTagGateways = (orgId: string | null, tagId: string): Promise<{ receptions: GatewayReception[] }> =>
+  request(scoped('/api/tag-gateways', orgId, { tagId }));
+
 /**
  * The live stream's URL. `EventSource` is given a URL rather than going
  * through `request`, so this exists to keep `scoped` module-private while
@@ -257,6 +292,35 @@ export const renameOrg = (id: string, name: string): Promise<{ ok: true }> =>
 
 export const deleteOrg = (id: string): Promise<{ ok: true }> =>
   request(`/api/admin/orgs/${id}`, { method: 'DELETE' });
+
+export const setOrgDiscoveryMode = (id: string, discoveryMode: DiscoveryMode | null): Promise<{ ok: true }> =>
+  request(`/api/admin/orgs/${id}`, { method: 'PATCH', ...json({ discoveryMode }) });
+
+export const fetchAdminModeMismatches = (): Promise<{ mismatches: ModeMismatchRow[] }> =>
+  request('/api/admin/mode-mismatches');
+
+export const clearModeMismatches = (id: string): Promise<{ ok: true }> =>
+  request(`/api/admin/orgs/${id}/mode-mismatches`, { method: 'DELETE' });
+
+/** Hand-placed LoRaWAN gateways, every organisation's. */
+export const fetchManualGateways = (): Promise<{ gateways: ManualGatewayRow[] }> => request('/api/admin/gateways');
+
+export const createManualGateway = (input: {
+  orgId: string;
+  name: string;
+  gatewayId: string | null;
+  lat: number;
+  lon: number;
+}): Promise<{ gateway: ManualGatewayRow }> => request('/api/admin/gateways', { method: 'POST', ...json(input) });
+
+export const updateManualGateway = (
+  id: string,
+  patch: { name?: string; gatewayId?: string | null; lat?: number; lon?: number; orgId?: string },
+): Promise<{ gateway: ManualGatewayRow }> =>
+  request(`/api/admin/gateways/${encodeURIComponent(id)}`, { method: 'PATCH', ...json(patch) });
+
+export const deleteManualGateway = (id: string): Promise<{ ok: true }> =>
+  request(`/api/admin/gateways/${encodeURIComponent(id)}`, { method: 'DELETE' });
 
 export const fetchAdminUsers = (): Promise<{ users: AdminUserRow[] }> => request('/api/admin/users');
 

@@ -21,6 +21,8 @@ import { fetchDeviceEventData } from './farmrangerClient.js';
 export interface PositionPollResult {
   positionWritten: boolean;
   geofencesWritten: number;
+  /** Regions dropped because no reader reports them any more. */
+  geofencesPruned: number;
 }
 
 /**
@@ -34,7 +36,7 @@ export async function pollDevicePosition(
   bus: LiveBus | undefined,
   imei: string,
 ): Promise<PositionPollResult> {
-  const result: PositionPollResult = { positionWritten: false, geofencesWritten: 0 };
+  const result: PositionPollResult = { positionWritten: false, geofencesWritten: 0, geofencesPruned: 0 };
 
   try {
     const device = store.getDevice(imei);
@@ -48,10 +50,16 @@ export async function pollDevicePosition(
       bus?.publish({ type: 'device-position', orgId: device.orgId, imei, at: Date.now() });
     }
 
-    if (geofences.length > 0) {
-      store.upsertGeofences(device.orgId, geofences);
+    // The list is the reader's whole current set, so it replaces what this
+    // reader reported before: an edited or deleted region drops out rather
+    // than being drawn beside its replacement.
+    if (geofences !== null) {
+      const pruned = store.replaceDeviceGeofences(device.orgId, imei, geofences);
       result.geofencesWritten = geofences.length;
-      bus?.publish({ type: 'geofences', orgId: device.orgId, imei, at: Date.now() });
+      result.geofencesPruned = pruned;
+      if (geofences.length > 0 || pruned > 0) {
+        bus?.publish({ type: 'geofences', orgId: device.orgId, imei, at: Date.now() });
+      }
     }
   } catch (err) {
     // Logged rather than silent, unlike the old inline version: this is now the

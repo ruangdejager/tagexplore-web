@@ -650,6 +650,48 @@ describe('GET /api/discovery-detail', () => {
   });
 });
 
+describe('hand-placed LoRaWAN gateways', () => {
+  let cookie: string;
+  let orgId: string;
+
+  beforeEach(async () => {
+    cookie = await signup('founder');
+    store.setUserRole(store.getUserByUsername('founder')!.id, 'admin');
+    orgId = ((await (await post('/api/admin/orgs', { name: 'Groenvley' }, cookie)).json()) as { org: { id: string } }).org.id;
+  });
+
+  it('places one by coordinates and shows it on the organisation map', async () => {
+    const res = await post('/api/admin/gateways', { orgId, name: 'Hill mast', lat: -33.95, lon: 18.85 }, cookie);
+    expect(res.status).toBe(201);
+    const { gateway } = (await res.json()) as { gateway: { id: string } };
+
+    const map = (await (await get(`/api/gateways?orgId=${orgId}`, cookie)).json()) as { gateways: unknown[] };
+    expect(map.gateways).toEqual([
+      expect.objectContaining({ manualId: gateway.id, name: 'Hill mast', gatewayId: null, lat: -33.95, lon: 18.85, uplinkCount: 0, lastSeenAt: null }),
+    ]);
+
+    expect((await patch(`/api/admin/gateways/${gateway.id}`, { lat: -33.9, lon: 18.8 }, cookie)).status).toBe(200);
+    expect(store.getManualGateway(gateway.id)).toMatchObject({ lat: -33.9, lon: 18.8, name: 'Hill mast' });
+
+    const del = await app.request(`/api/admin/gateways/${gateway.id}`, { method: 'DELETE', headers: { cookie } });
+    expect(del.status).toBe(200);
+    expect(store.listManualGateways(orgId)).toEqual([]);
+  });
+
+  it('refuses a missing name, an impossible position and a second entry for one TTN gateway', async () => {
+    expect((await post('/api/admin/gateways', { orgId, name: '', lat: -33.9, lon: 18.8 }, cookie)).status).toBe(400);
+    expect((await post('/api/admin/gateways', { orgId, name: 'X', lat: 95, lon: 18.8 }, cookie)).status).toBe(400);
+    expect((await post('/api/admin/gateways', { orgId, name: 'X', lat: 0, lon: 0 }, cookie)).status).toBe(400);
+    expect((await post('/api/admin/gateways', { orgId, name: 'A', gatewayId: 'gw-1', lat: -33.9, lon: 18.8 }, cookie)).status).toBe(201);
+    expect((await post('/api/admin/gateways', { orgId, name: 'B', gatewayId: 'gw-1', lat: -33.8, lon: 18.8 }, cookie)).status).toBe(409);
+  });
+
+  it('is admin-only', async () => {
+    const other = await signup('shepherd');
+    expect((await post('/api/admin/gateways', { orgId, name: 'X', lat: -33.9, lon: 18.8 }, other)).status).toBe(403);
+  });
+});
+
 describe('organisation-wide tag toggle', () => {
   /** Two members of one organisation, so "does the other one see it" is askable. */
   async function twoMembers(): Promise<{ first: string; second: string }> {

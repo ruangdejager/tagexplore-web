@@ -377,24 +377,91 @@ describe('geofences', () => {
   });
 
   it('stores and lists a region, scoped to its organisation', () => {
-    store.upsertGeofences(ORG, [region()]);
-    store.upsertGeofences(OTHER_ORG, [region({ regionId: '9999', name: 'Wynandsfontein' })]);
+    store.replaceDeviceGeofences(ORG, DEVICE, [region()]);
+    store.replaceDeviceGeofences(OTHER_ORG, OTHER_DEVICE, [region({ regionId: '9999', name: 'Wynandsfontein' })]);
 
     expect(store.listGeofences(ORG)).toEqual([region()]);
     expect(store.listGeofences(OTHER_ORG)).toEqual([region({ regionId: '9999', name: 'Wynandsfontein' })]);
   });
 
   it('replaces rather than duplicates when the same region id re-ingests', () => {
-    store.upsertGeofences(ORG, [region()]);
-    store.upsertGeofences(ORG, [region({ name: 'Etse (renamed)', color: '#4FBF8B' })]);
+    store.replaceDeviceGeofences(ORG, DEVICE, [region()]);
+    store.replaceDeviceGeofences(ORG, DEVICE, [region({ name: 'Etse (renamed)', color: '#4FBF8B' })]);
 
     const fences = store.listGeofences(ORG);
     expect(fences).toHaveLength(1);
     expect(fences[0]).toMatchObject({ name: 'Etse (renamed)', color: '#4FBF8B' });
   });
 
+  it('drops a region the reader no longer reports, so an edited geofence does not show twice', () => {
+    store.replaceDeviceGeofences(ORG, DEVICE, [region(), region({ regionId: '4331', name: 'Camp 2' })]);
+    // Edited on the platform: Etse comes back as a new region id, Camp 2 is gone.
+    const pruned = store.replaceDeviceGeofences(ORG, DEVICE, [region({ regionId: '5000', name: 'Etse (new)' })]);
+
+    expect(pruned).toBe(2);
+    expect(store.listGeofences(ORG).map((g) => g.regionId)).toEqual(['5000']);
+  });
+
+  it('keeps a region while any reader in the organisation still reports it', () => {
+    store.replaceDeviceGeofences(ORG, DEVICE, [region()]);
+    store.replaceDeviceGeofences(ORG, SECOND_DEVICE, [region(), region({ regionId: '4331', name: 'Camp 2' })]);
+    store.replaceDeviceGeofences(ORG, SECOND_DEVICE, []);
+
+    expect(store.listGeofences(ORG).map((g) => g.regionId)).toEqual(['4330']);
+  });
+
+  it('prunes rows stored before sources were tracked on the next report', () => {
+    // A legacy row: in geofences with no geofence_sources row behind it.
+    store.replaceDeviceGeofences(ORG, DEVICE, [region({ regionId: '1', name: 'Old' })]);
+    (store as unknown as { db: { exec(sql: string): void } }).db.exec('DELETE FROM geofence_sources');
+    store.replaceDeviceGeofences(ORG, DEVICE, [region()]);
+
+    expect(store.listGeofences(ORG).map((g) => g.regionId)).toEqual(['4330']);
+  });
+
   it('returns nothing for an organisation with no geofences', () => {
     expect(store.listGeofences(ORG)).toEqual([]);
+  });
+});
+
+describe('discovery mode', () => {
+  it('counts a re-read log block once', () => {
+    const mismatch = { orgId: ORG, deviceImei: DEVICE, sender: '', detail: null, mode: 'basic' as const, source: 'log' as const, readingCount: 3 };
+    store.recordModeMismatch({ ...mismatch, at: T0 });
+    store.recordModeMismatch({ ...mismatch, at: T0 + HOUR });
+    // The next poll re-reads both blocks.
+    store.recordModeMismatch({ ...mismatch, at: T0 });
+    store.recordModeMismatch({ ...mismatch, at: T0 + HOUR });
+
+    expect(store.listModeMismatches(ORG)).toEqual([
+      expect.objectContaining({ rejectedCount: 2, readingCount: 6, firstSeenAt: T0, lastSeenAt: T0 + HOUR, deviceLabel: 'Reader 379' }),
+    ]);
+    expect(store.listModeMismatches(OTHER_ORG)).toEqual([]);
+    store.clearModeMismatches(ORG);
+    expect(store.listModeMismatches(ORG)).toEqual([]);
+  });
+
+  it('seeds each organisation from the one mode it has received, and leaves a mixed one unset', () => {
+    const now = Date.now();
+    store.writeReadings(
+      [
+        // Org A: advanced and basic both -> undecided.
+        reading({ bracketAt: now - HOUR, tagId: '3E1E', hops: 1 }),
+        reading({ bracketAt: now - HOUR, tagId: '441F', hops: null, waveCount: null, deviceImei: SECOND_DEVICE }),
+        // Org B: basic only.
+        reading({ bracketAt: now - HOUR, tagId: '9999', hops: null, waveCount: null, deviceImei: OTHER_DEVICE }),
+      ],
+      [],
+    );
+    const raw = (store as unknown as { db: { exec(sql: string): void } }).db;
+    raw.exec("DELETE FROM app_settings WHERE key = 'orgDiscoveryModeSeeded'");
+    raw.exec('UPDATE organisations SET discovery_mode = NULL');
+    store.close();
+    store = new Store(join(dir, 'test.db'), 'nobody');
+
+    expect(store.getOrgDiscoveryMode(ORG)).toBeNull();
+    expect(store.getOrgDiscoveryMode(OTHER_ORG)).toBe('basic');
+    expect(store.listOrgs().find((o) => o.id === OTHER_ORG)?.discoveryMode).toBe('basic');
   });
 });
 

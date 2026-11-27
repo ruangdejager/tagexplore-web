@@ -3,6 +3,7 @@ import type { Config } from '../config.js';
 import type { ReadingInput, RoundInput, Store } from '../db/index.js';
 import type { LiveBus } from '../events/bus.js';
 import { fetchDeviceSchedule, fetchUnitLogText } from './farmrangerClient.js';
+import { admitDiscovery } from './discoveryMode.js';
 import { pollDevicePosition } from './position.js';
 
 export interface IngestResult {
@@ -39,7 +40,23 @@ export async function ingestRange(
   return { imei, blocksParsed: blocks.length, readingsWritten: written, from, to };
 }
 
-function storeBlocks(store: Store, config: Config, imei: string, blocks: DiscoveryBlock[]): number {
+function storeBlocks(store: Store, config: Config, imei: string, allBlocks: DiscoveryBlock[]): number {
+  // A block run in the mode this reader's organisation does not use is
+  // dropped here, before it can join a round, and counted against the reader.
+  const device = store.getDevice(imei);
+  const blocks = device
+    ? allBlocks.filter((block) =>
+        admitDiscovery(store, {
+          orgId: device.orgId,
+          deviceImei: imei,
+          mode: block.mode,
+          source: 'log',
+          sender: '',
+          readingCount: block.tags.length,
+          at: new Date(block.timestamp).getTime(),
+        }),
+      )
+    : allBlocks;
   const sessions = mergeSessions({ [imei]: blocks }, config.bracketMinutes);
 
   // The reading device's own supply voltage is a property of the log line, not

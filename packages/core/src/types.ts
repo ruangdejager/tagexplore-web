@@ -48,6 +48,12 @@ export interface DiscoveryBlock {
   total: number;
   /** The reading device's firmware version, when the log names it. */
   readerFwVersion?: string | null;
+  /**
+   * The discovery mode the block was run in — from its `Tag Discovery (...)`
+   * label, else from which columns its header has. Null on a timeout or an old
+   * block with neither.
+   */
+  mode?: 'advanced' | 'basic' | null;
 }
 
 /** A tag reading merged into a session, tracking which device actually saw it. */

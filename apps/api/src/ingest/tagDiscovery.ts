@@ -53,6 +53,7 @@ import { formatTagId, isFotaPseudoTagId, type TagReading } from '@tagexplore/cor
 import type { Config } from '../config.js';
 import type { ReadingInput, Store } from '../db/index.js';
 import type { LiveBus } from '../events/bus.js';
+import { admitDiscovery } from './discoveryMode.js';
 
 export const MODE_ADVANCED = 0;
 export const MODE_BASIC = 1;
@@ -336,7 +337,9 @@ export type TagDiscoveryOutcome =
   /** The IMEI in the path is not a device we know, so there is nothing to attach it to. */
   | 'unknown-device'
   /** `sessionUtc` failed its sanity check — the unit's RTC has not been set. */
-  | 'bad-clock';
+  | 'bad-clock'
+  /** The campaign ran in the discovery mode the device's organisation does not use. */
+  | 'mode-mismatch';
 
 export interface TagDiscoveryStoreResult {
   outcome: TagDiscoveryOutcome;
@@ -379,6 +382,17 @@ export function storeTagDiscovery(
 
   const sessionAt = sessionMomentMs(campaign.sessionUtc, receivedAtMs);
   if (sessionAt === null) return { outcome: 'bad-clock', readingsWritten: 0, bracketAt: null };
+
+  const admitted = admitDiscovery(store, {
+    orgId: device.orgId,
+    deviceImei: imei,
+    mode: campaign.mode === MODE_ADVANCED ? 'advanced' : 'basic',
+    source: 'cbor',
+    sender: campaign.primaryTagId ?? String(campaign.primaryDeviceId),
+    readingCount: campaign.tags.length,
+    at: receivedAtMs,
+  });
+  if (!admitted) return { outcome: 'mode-mismatch', readingsWritten: 0, bracketAt: null };
   // Half a bracket either side: the same reach the old nearest-bracket
   // rounding gave two readers' clocks, without its slot boundaries.
   const anchorWindowMs = (config.bracketMinutes * 60_000) / 2;

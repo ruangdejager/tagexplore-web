@@ -75,6 +75,32 @@ describe('parseLogText — basic mode', () => {
     expect(tag?.hops).toBeNull();
     expect(tag?.waveCount).toBeNull();
   });
+
+  it('labels the block basic', () => {
+    expect(blocks[0]?.mode).toBe('basic');
+  });
+});
+
+describe('parseLogText — block mode', () => {
+  it('labels an advanced block advanced', () => {
+    expect(parseLogText(fixture('advancedMode'), 'UNIT_A')[0]?.mode).toBe('advanced');
+  });
+
+  it('reads the mode off the header when the label is missing', () => {
+    const text = [
+      '*09:01:47(+02:00) Wed 22-Jul-2026 3980mV',
+      'Tag Discovery:',
+      'DeviceId,BatMv,RSSI,Move,FwPatch,Lat,Lon,AgeS',
+      '3E1E,3666,-40,1,22,0,0,0',
+      'Total devices discovered: 1',
+      '',
+    ].join('\n');
+    expect(parseLogText(text, 'UNIT_B')[0]?.mode).toBe('basic');
+  });
+
+  it('leaves an old block with neither label nor header undecided', () => {
+    expect(parseLogText(fixture('device379'), '866049074634379')[0]?.mode).toBeNull();
+  });
 });
 
 describe('parseLogText — logs predating the header line', () => {

@@ -203,6 +203,23 @@ function parseTagSection(sectionText: string): TagReading[] {
   return tags;
 }
 
+/**
+ * The block's discovery mode: its label when it has one, else its header —
+ * only a basic block has an AgeS column and no Hops. A block with neither
+ * predates both and is left undecided.
+ */
+function blockMode(label: string | undefined, sectionText: string): 'advanced' | 'basic' | null {
+  const l = (label ?? '').toLowerCase();
+  if (l.includes('advanced')) return 'advanced';
+  if (l.includes('basic')) return 'basic';
+  const first = sectionText.split(/\r?\n/).map((x) => x.trim()).find(Boolean);
+  if (!first || !isHeaderLine(first)) return null;
+  const columns = new Set(first.split(',').map(normalizeColumnName));
+  if (columns.has('hops') || columns.has('wave')) return 'advanced';
+  if (columns.has('ages')) return 'basic';
+  return null;
+}
+
 interface CalendarDate {
   day: string;
   monStr: string;
@@ -351,7 +368,7 @@ export function parseLogText(fullText: string, unitId: string): DiscoveryBlock[]
     };
 
     if (/LOG TIMEOUT/i.test(body)) {
-      blocks.push({ ...base, isTimeout: true, tags: [], total: 0, readerFwVersion: null });
+      blocks.push({ ...base, isTimeout: true, tags: [], total: 0, readerFwVersion: null, mode: null });
       continue;
     }
 
@@ -365,7 +382,9 @@ export function parseLogText(fullText: string, unitId: string): DiscoveryBlock[]
     const readerInfoText = tagSectionMatch ? (tagSectionMatch[2] ?? '') : '';
     const fwMatch = readerInfoText.match(FW_VERSION_RE);
 
-    blocks.push({ ...base, isTimeout: false, tags, total, readerFwVersion: fwMatch ? fwMatch[0] : null });
+    const mode = tagSectionMatch ? blockMode(tagSectionMatch[1], tagSectionMatch[3] as string) : null;
+
+    blocks.push({ ...base, isTimeout: false, tags, total, readerFwVersion: fwMatch ? fwMatch[0] : null, mode });
   }
 
   return blocks;

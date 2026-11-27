@@ -46,6 +46,12 @@ export interface Config {
   ttnWebhookToken: string;
 
   /**
+   * Packet Broker's Mapper API, the source of public LoRaWAN gateway
+   * locations drawn on a LoRaWAN organisation's map. Blank turns that off.
+   */
+  publicGatewaysApiBase: string;
+
+  /**
    * How far back a brand-new device is backfilled on first ingest. The API is
    * queried a day at a time to keep any single response small.
    */
@@ -190,6 +196,7 @@ export function loadConfig(): Config {
 
     botProvisionToken: process.env['BOT_PROVISION_TOKEN'] ?? '',
     ttnWebhookToken: (process.env['TTN_WEBHOOK_TOKEN'] ?? '').trim(),
+    publicGatewaysApiBase: (process.env['PUBLIC_GATEWAYS_API_BASE'] ?? 'https://mapper.packetbroker.net/api/v2').trim(),
 
     backfillDays: num(process.env['BACKFILL_DAYS'], 7),
     pollLookbackHours: num(process.env['POLL_LOOKBACK_HOURS'], 4),

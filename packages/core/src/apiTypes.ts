@@ -28,6 +28,15 @@ export interface AuthUser {
   orgs: Array<{ id: string; name: string }>;
 }
 
+/**
+ * How an organisation's tags are discovered. The two are different products,
+ * not settings of one: `advanced` is the mesh campaign a reader's primary runs
+ * (hops, waves, links back to the reader), `basic` reports each tag's own
+ * battery and fix with no mesh detail — over a reader's basic-mode campaign or
+ * straight from the tag over LoRaWAN. An organisation runs one of them.
+ */
+export type DiscoveryMode = 'advanced' | 'basic';
+
 export interface OrganisationRow {
   id: string;
   name: string;
@@ -35,6 +44,111 @@ export interface OrganisationRow {
   userCount: number;
   deviceCount: number;
   tagCount: number;
+  /**
+   * The one discovery mode this organisation accepts. Data in the other mode
+   * is refused and listed in `ModeMismatchRow`s. Null: not decided yet, so
+   * both are accepted.
+   */
+  discoveryMode: DiscoveryMode | null;
+}
+
+/**
+ * Something allocated to an organisation that reported in the mode the
+ * organisation does not run, and was refused for it. One row per reader,
+ * sender and mode, counted up on every refusal.
+ */
+export interface ModeMismatchRow {
+  orgId: string;
+  /** The reader (or `ttn:<application>` virtual reader) it arrived through. */
+  deviceImei: string;
+  deviceLabel: string | null;
+  /**
+   * What actually sent it, within that reader: the campaign's primary tag for
+   * a pushed campaign, the tag itself for a LoRaWAN uplink, empty for a
+   * scraped log block (which is the reader's own).
+   */
+  sender: string;
+  /** Extra identification: the TTN end-device id and DevEUI, say. */
+  detail: string | null;
+  /** The mode it reported in — never the organisation's own. */
+  mode: DiscoveryMode;
+  source: DiscoverySource;
+  firstSeenAt: number;
+  lastSeenAt: number;
+  /** Campaigns, log blocks or uplinks refused. */
+  rejectedCount: number;
+  /** Tag readings those carried, all refused with them. */
+  readingCount: number;
+}
+
+/**
+ * A LoRaWAN gateway on an organisation's map: one that heard its tags, one an
+ * admin placed by hand, or both — a hand-placed gateway with a TTN gateway id
+ * supplies the location for that gateway when it keeps its own private.
+ */
+export interface LoRaWanGateway {
+  /** The TTN gateway id. Null for a hand-placed gateway not tied to one. */
+  gatewayId: string | null;
+  /** The hand-placed entry behind it, if any. */
+  manualId: string | null;
+  /** The name it was given when placed by hand. */
+  name: string | null;
+  eui: string | null;
+  /** Null when the gateway does not publish its location and nobody placed it. */
+  lat: number | null;
+  lon: number | null;
+  altitude: number | null;
+  /** Null for a hand-placed gateway that has not heard anything in the window. */
+  lastSeenAt: number | null;
+  /** Uplinks from this organisation's tags it heard, in the window asked for. */
+  uplinkCount: number;
+  /** Distinct tags among those. */
+  tagCount: number;
+  bestRssi: number | null;
+}
+
+/**
+ * A public LoRaWAN gateway from Packet Broker's Mapper API: anyone's gateway
+ * whose owner publishes its location, whether or not it has heard our tags.
+ */
+export interface PublicGateway {
+  /** The gateway id within its network, e.g. `eui-b827ebfffe000000`. */
+  id: string;
+  eui: string | null;
+  netId: string | null;
+  /** `ttn` for The Things Network community; a company tenant otherwise. */
+  tenantId: string | null;
+  lat: number;
+  lon: number;
+  altitude: number | null;
+  online: boolean;
+  antennaPlacement: 'INDOOR' | 'OUTDOOR' | null;
+  updatedAt: number | null;
+}
+
+/** A gateway an admin placed on an organisation's map by hand. */
+export interface ManualGatewayRow {
+  id: string;
+  orgId: string;
+  orgName: string | null;
+  name: string;
+  /** The TTN gateway id it stands for, when known. */
+  gatewayId: string | null;
+  lat: number;
+  lon: number;
+  createdAt: number;
+}
+
+/** One gateway's reception of one uplink. */
+export interface GatewayReception {
+  gatewayId: string;
+  /** The hand-placed name, when an admin gave it one. */
+  name: string | null;
+  lat: number | null;
+  lon: number | null;
+  rssi: number | null;
+  snr: number | null;
+  receivedAt: number;
 }
 
 /**

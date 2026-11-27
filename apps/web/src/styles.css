@@ -1965,3 +1965,108 @@ button.alert-row.alert-row-past:hover {
 .loading-slow p {
   margin: 0;
 }
+
+/* Devices refused for reporting in the organisation's other discovery mode. */
+.mode-mismatch {
+  padding: 0;
+}
+
+.mode-mismatch-head {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  width: 100%;
+  padding: 8px 10px;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.mode-mismatch-note {
+  margin: 0 10px 6px;
+  color: var(--ink-dim);
+}
+
+.mode-mismatch-list {
+  margin: 0;
+  padding: 0 10px 8px;
+  list-style: none;
+  max-height: 220px;
+  overflow-y: auto;
+}
+
+.mode-mismatch-list li {
+  padding: 5px 0;
+  border-top: 1px solid rgba(233, 174, 47, 0.25);
+}
+
+.mode-mismatch-meta {
+  color: var(--ink-dim);
+}
+
+/* LoRaWAN gateway marker: a small mast with radio arcs. */
+.gateway-icon {
+  display: grid;
+  place-items: center;
+  width: 26px;
+  height: 26px;
+  border: 2px solid #fff;
+  border-radius: 50%;
+  background: #2f6fd6;
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.5);
+}
+
+.gateway-icon svg {
+  width: 16px;
+  height: 16px;
+}
+
+.gateway-icon.dimmed {
+  opacity: 0.35;
+}
+
+.admin-subtle {
+  margin-top: 4px;
+  color: var(--warn);
+  font-size: 11px;
+}
+
+.link-button {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-decoration: underline;
+  cursor: pointer;
+}
+
+.admin-section-title {
+  margin: 22px 0 4px;
+  font-family: var(--display);
+  text-transform: uppercase;
+  font-size: 13px;
+  letter-spacing: 0.04em;
+}
+
+.gateway-form {
+  flex-direction: column;
+  align-items: stretch;
+}
+
+/* A public gateway that has not heard this organisation's tags. */
+.gateway-icon.public {
+  width: 18px;
+  height: 18px;
+  border: 2px solid #2f6fd6;
+  background: rgba(255, 255, 255, 0.85);
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.4);
+}
+
+.gateway-icon.public svg {
+  width: 12px;
+  height: 12px;
+}

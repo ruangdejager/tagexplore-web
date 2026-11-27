@@ -2,9 +2,14 @@ import { Fragment, useCallback, useEffect, useState } from 'react';
 import { describeSchedule, formatAge, formatMinuteOfDay, parseMinuteOfDay, shortDeviceId } from '@tagexplore/core';
 import * as api from '../api.js';
 import { IdentityCell, IdentityEvidenceRow, pushStatusClass } from './DeviceIdentity.js';
+import { formatLatLon, parseLatLon } from './GatewayModal.js';
+import { MODE_LABEL } from './ModeMismatchPanel.js';
 import type {
   AdminUserRow,
   DeviceRow,
+  DiscoveryMode,
+  ManualGatewayRow,
+  ModeMismatchRow,
   OrgAccessRequestRow,
   OrgTagRow,
   OrganisationRow,
@@ -127,6 +132,13 @@ type Run = (action: () => Promise<unknown>, message?: string) => Promise<void>;
 
 function OrgsTab({ orgs, run }: { orgs: OrganisationRow[]; run: Run }): JSX.Element {
   const [name, setName] = useState('');
+  const [mismatches, setMismatches] = useState<ModeMismatchRow[]>([]);
+  const reloadMismatches = (): void => {
+    api.fetchAdminModeMismatches().then((res) => setMismatches(res.mismatches)).catch(() => setMismatches([]));
+  };
+  useEffect(reloadMismatches, [orgs]);
+  const refusedFor = (orgId: string): number =>
+    new Set(mismatches.filter((m) => m.orgId === orgId).map((m) => `${m.deviceImei}|${m.sender}`)).size;
 
   return (
     <>
@@ -154,6 +166,9 @@ function OrgsTab({ orgs, run }: { orgs: OrganisationRow[]; run: Run }): JSX.Elem
             <th>Users</th>
             <th>Devices</th>
             <th>Tags</th>
+            <th title="An organisation runs one discovery mode; data in the other is refused and listed for it">
+              Discovery mode
+            </th>
             <th />
           </tr>
         </thead>
@@ -172,6 +187,37 @@ function OrgsTab({ orgs, run }: { orgs: OrganisationRow[]; run: Run }): JSX.Elem
               <td className="mono">{org.userCount}</td>
               <td className="mono">{org.deviceCount}</td>
               <td className="mono">{org.tagCount}</td>
+              <td>
+                <select
+                  value={org.discoveryMode ?? ''}
+                  onChange={(e) => {
+                    const next = e.target.value === '' ? null : (e.target.value as DiscoveryMode);
+                    void run(
+                      () => api.setOrgDiscoveryMode(org.id, next),
+                      next ? `${org.name} now accepts ${MODE_LABEL[next]} only.` : `${org.name} accepts both modes.`,
+                    );
+                  }}
+                >
+                  <option value="">Not set (accept both)</option>
+                  <option value="advanced">{MODE_LABEL.advanced}</option>
+                  <option value="basic">{MODE_LABEL.basic}</option>
+                </select>
+                {refusedFor(org.id) > 0 && (
+                  <div className="admin-subtle">
+                    {refusedFor(org.id)} refused ·{' '}
+                    <button
+                      className="link-button"
+                      onClick={() =>
+                        void run(() => api.clearModeMismatches(org.id), `Cleared ${org.name}'s refused list.`).then(
+                          reloadMismatches,
+                        )
+                      }
+                    >
+                      clear
+                    </button>
+                  </div>
+                )}
+              </td>
               <td>
                 <div className="actions">
                   <button
@@ -198,6 +244,158 @@ function OrgsTab({ orgs, run }: { orgs: OrganisationRow[]; run: Run }): JSX.Elem
 }
 
 // --- LoRaWAN (TTN) ------------------------------------------------------------
+
+/**
+ * Gateways placed on an organisation's map by hand: by typing coordinates
+ * here, or by right-clicking the map. Tied to a TTN gateway id, one also
+ * places that gateway's uplinks, which is how a gateway that keeps its own
+ * location private still gets drawn.
+ */
+function ManualGateways({ orgs, run }: { orgs: OrganisationRow[]; run: Run }): JSX.Element {
+  const [rows, setRows] = useState<ManualGatewayRow[]>([]);
+  const [orgId, setOrgId] = useState('');
+  const [name, setName] = useState('');
+  const [gatewayId, setGatewayId] = useState('');
+  const [coords, setCoords] = useState('');
+  const [formError, setFormError] = useState<string | null>(null);
+
+  const reload = useCallback(() => {
+    api
+      .fetchManualGateways()
+      .then((res) => setRows(res.gateways))
+      .catch(() => setRows([]));
+  }, []);
+  useEffect(reload, [reload]);
+
+  const chosenOrg = orgId || orgs[0]?.id || '';
+
+  return (
+    <>
+      <h3 className="admin-section-title">Gateways</h3>
+      <p className="modal-hint">
+        Place a LoRaWAN gateway by coordinates, or right-click the map and pick <em>Add gateway here</em>. With a TTN
+        gateway id it also positions that gateway when it keeps its own location private.
+      </p>
+      <form
+        className="admin-form"
+        onSubmit={(e) => {
+          e.preventDefault();
+          const position = parseLatLon(coords);
+          if (!name.trim()) return setFormError('Give the gateway a name.');
+          if (!position) return setFormError('Coordinates must be "lat, lon" in decimal degrees.');
+          setFormError(null);
+          void run(
+            () => api.createManualGateway({ orgId: chosenOrg, name: name.trim(), gatewayId: gatewayId.trim() || null, ...position }),
+            `Placed ${name.trim()}.`,
+          ).then(() => {
+            setName('');
+            setGatewayId('');
+            setCoords('');
+            reload();
+          });
+        }}
+      >
+        <label>
+          Organisation
+          <select value={chosenOrg} onChange={(e) => setOrgId(e.target.value)}>
+            {orgs.map((o) => (
+              <option key={o.id} value={o.id}>
+                {o.name}
+              </option>
+            ))}
+          </select>
+        </label>
+        <label>
+          Name
+          <input value={name} onChange={(e) => setName(e.target.value)} placeholder="Hill mast" />
+        </label>
+        <label>
+          Coordinates
+          <input value={coords} onChange={(e) => setCoords(e.target.value)} placeholder="-33.950000, 18.850000" />
+        </label>
+        <label>
+          TTN gateway id (optional)
+          <input value={gatewayId} onChange={(e) => setGatewayId(e.target.value)} placeholder="eui-b827ebfffe000000" />
+        </label>
+        <button className="button-primary" type="submit">
+          Add
+        </button>
+      </form>
+      {formError && <p className="modal-error">{formError}</p>}
+
+      {rows.length > 0 && (
+        <table className="admin-table">
+          <thead>
+            <tr>
+              <th>Organisation</th>
+              <th>Name</th>
+              <th>Coordinates</th>
+              <th>TTN gateway id</th>
+              <th />
+            </tr>
+          </thead>
+          <tbody>
+            {rows.map((g) => (
+              <tr key={g.id}>
+                <td>{g.orgName ?? g.orgId}</td>
+                <td>
+                  <input
+                    defaultValue={g.name}
+                    onBlur={(e) => {
+                      const next = e.target.value.trim();
+                      if (next && next !== g.name) void run(() => api.updateManualGateway(g.id, { name: next }), 'Renamed.').then(reload);
+                    }}
+                  />
+                </td>
+                <td>
+                  <input
+                    className="mono"
+                    defaultValue={formatLatLon(g.lat, g.lon)}
+                    onBlur={(e) => {
+                      const position = parseLatLon(e.target.value);
+                      if (!position) {
+                        e.target.value = formatLatLon(g.lat, g.lon);
+                        return;
+                      }
+                      if (position.lat !== g.lat || position.lon !== g.lon) {
+                        void run(() => api.updateManualGateway(g.id, position), 'Moved.').then(reload);
+                      }
+                    }}
+                  />
+                </td>
+                <td>
+                  <input
+                    className="mono"
+                    defaultValue={g.gatewayId ?? ''}
+                    placeholder="—"
+                    onBlur={(e) => {
+                      const next = e.target.value.trim() || null;
+                      if (next !== g.gatewayId) void run(() => api.updateManualGateway(g.id, { gatewayId: next }), 'Saved.').then(reload);
+                    }}
+                  />
+                </td>
+                <td>
+                  <div className="actions">
+                    <button
+                      className="button-danger"
+                      onClick={() => {
+                        if (window.confirm(`Remove ${g.name} from ${g.orgName ?? 'the'} map?`)) {
+                          void run(() => api.deleteManualGateway(g.id), `Removed ${g.name}.`).then(reload);
+                        }
+                      }}
+                    >
+                      Remove
+                    </button>
+                  </div>
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      )}
+    </>
+  );
+}
 
 /**
  * TTN applications and the organisation each one's uplinks belong to. A tag
@@ -319,6 +517,8 @@ function LoRaWanTab({ orgs, run }: { orgs: OrganisationRow[]; run: Run }): JSX.E
           ))}
         </tbody>
       </table>
+
+      <ManualGateways orgs={orgs} run={run} />
     </>
   );
 }

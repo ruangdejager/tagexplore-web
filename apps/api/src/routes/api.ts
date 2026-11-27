@@ -6,12 +6,15 @@ import type { Config } from '../config.js';
 import type { Store, UserRow } from '../db/index.js';
 import { resolveDevicePosition } from '../devices/position.js';
 import type { LiveBus, LiveEvent } from '../events/bus.js';
+import { PUBLIC_GATEWAY_MAX_RADIUS_M, type PublicGatewaySource } from '../lorawan/publicGateways.js';
 import { effectiveIngestMode } from '../ingest/scheduler.js';
 
 export interface ApiDeps {
   store: Store;
   config: Config;
   bus: LiveBus;
+  /** Public LoRaWAN gateway locations; absent, `/public-gateways` is off. */
+  publicGateways?: PublicGatewaySource;
 }
 
 /**
@@ -370,6 +373,65 @@ export function createApi(deps: ApiDeps): Hono<Env> {
 
   /** Geofence boundaries for the org's readers — read off the events API, not the discovery logs. */
   api.get('/geofences', (c) => c.json({ geofences: deps.store.listGeofences(c.get('orgId')) }));
+
+  /**
+   * The organisation's discovery mode, and everything allocated to it that
+   * reported in the other mode and was refused for it.
+   */
+  api.get('/discovery-mode', (c) => {
+    const orgId = c.get('orgId');
+    return c.json({
+      mode: deps.store.getOrgDiscoveryMode(orgId),
+      mismatches: deps.store.listModeMismatches(orgId),
+      lorawan: deps.store.isLoRaWanOrg(orgId),
+      publicGateways: deps.publicGateways !== undefined && deps.store.isLoRaWanOrg(orgId),
+    });
+  });
+
+  /**
+   * Public LoRaWAN gateways within `radius` metres of `lat`,`lon` — the area
+   * the map is showing. Only for an organisation whose tags use LoRaWAN; the
+   * search goes out to Packet Broker (see `lorawan/publicGateways.ts`).
+   */
+  api.get('/public-gateways', async (c) => {
+    if (!deps.publicGateways) return c.json({ error: 'Public gateways are switched off.' }, 404);
+    if (!deps.store.isLoRaWanOrg(c.get('orgId'))) {
+      return c.json({ error: 'Public gateways are shown for LoRaWAN organisations only.' }, 403);
+    }
+    const lat = Number(c.req.query('lat'));
+    const lon = Number(c.req.query('lon'));
+    const radius = Number(c.req.query('radius'));
+    if (!Number.isFinite(lat) || !Number.isFinite(lon) || Math.abs(lat) > 90 || Math.abs(lon) > 180) {
+      return c.json({ error: '`lat` and `lon` must be a position in decimal degrees.' }, 400);
+    }
+    if (!Number.isFinite(radius) || radius <= 0 || radius > PUBLIC_GATEWAY_MAX_RADIUS_M) {
+      return c.json({ error: `\`radius\` must be between 0 and ${PUBLIC_GATEWAY_MAX_RADIUS_M} metres.` }, 400);
+    }
+    try {
+      return c.json(await deps.publicGateways.near(lat, lon, radius));
+    } catch (err) {
+      console.warn('[public-gateways] lookup failed:', err instanceof Error ? err.message : err);
+      return c.json({ error: 'The public gateway map could not be reached.' }, 502);
+    }
+  });
+
+  /**
+   * LoRaWAN gateways that heard this organisation's tags in the last `days`
+   * (default 7, at most 90) — the base stations basic-mode data came in through.
+   */
+  api.get('/gateways', (c) => {
+    const days = Number(c.req.query('days') ?? 7);
+    if (!Number.isFinite(days) || days <= 0) return c.json({ error: '`days` must be a positive number.' }, 400);
+    const since = Date.now() - Math.min(days, 90) * 86_400_000;
+    return c.json({ gateways: deps.store.listOrgGateways(c.get('orgId'), since) });
+  });
+
+  /** The gateways that heard one tag's newest LoRaWAN uplink. Empty for a tag that never used LoRaWAN. */
+  api.get('/tag-gateways', (c) => {
+    const tagId = c.req.query('tagId');
+    if (!tagId) return c.json({ error: '`tagId` is required.' }, 400);
+    return c.json({ receptions: deps.store.listTagGatewayReceptions(c.get('orgId'), tagId.toUpperCase()) });
+  });
 
   /**
    * The live stream that replaced the Refresh button.

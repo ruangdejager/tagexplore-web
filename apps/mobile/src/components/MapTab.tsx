@@ -13,6 +13,8 @@ import {
   gpsFixBand,
   pointInGeofence,
   type DeviceRow,
+  type LoRaWanGateway,
+  type PublicGateway,
   type DiscoveryWindow,
   type GeofenceRegion,
   type GpsPoint,
@@ -42,6 +44,39 @@ const LINK_PERIOD_MS = 2000;
 
 /** Which geofences are drawn: only those holding tags, or all of them. */
 export type GeofenceMode = 'smart' | 'all';
+
+/** A LoRaWAN gateway: a mast with radio arcs, in blue so it never reads as a tag or a reader. */
+function gatewayIcon(): L.DivIcon {
+  return L.divIcon({
+    className: '',
+    html:
+      '<div class="gateway-icon"><svg viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2" stroke-linecap="round">' +
+      '<path d="M12 11v10M9 21h6M12 11l-3 10M12 11l3 10"/><path d="M8.5 7.5a5 5 0 0 0 0 7M15.5 7.5a5 5 0 0 1 0 7"/>' +
+      '<circle cx="12" cy="11" r="1.5" fill="#fff"/></svg></div>',
+    iconSize: [26, 26],
+    iconAnchor: [13, 13],
+  });
+}
+
+/** A public gateway that has not heard our tags: the same mast, smaller and hollow. */
+function publicGatewayIcon(): L.DivIcon {
+  return L.divIcon({
+    className: '',
+    html:
+      '<div class="gateway-icon public"><svg viewBox="0 0 24 24" fill="none" stroke="#2f6fd6" stroke-width="2.4" stroke-linecap="round">' +
+      '<path d="M12 11v10M12 11l-3 10M12 11l3 10"/><path d="M8.5 7.5a5 5 0 0 0 0 7M15.5 7.5a5 5 0 0 1 0 7"/></svg></div>',
+    iconSize: [18, 18],
+    iconAnchor: [9, 9],
+  });
+}
+
+/** Past this the map shows too much country for a gateway search (matches the server's cap). */
+const PUBLIC_GATEWAY_RADIUS_LIMIT_M = 200_000;
+
+/** Gateway names and ids go into tooltip HTML. */
+function escapeHtml(text: string): string {
+  return text.replace(/[&<>"']/g, (ch) => `&#${ch.charCodeAt(0)};`);
+}
 
 function deviceIcon(source: DeviceRow['positionSource'], dimmed = false): L.DivIcon {
   const variant = source === 'stale' ? ' stale' : source === 'linked-tag' ? ' via-tag' : '';
@@ -88,6 +123,11 @@ export function MapTab(props: {
   const geofenceLayer = useRef<L.LayerGroup | null>(null);
   const linkLayer = useRef<L.LayerGroup | null>(null);
   const deviceLayer = useRef<L.LayerGroup | null>(null);
+  const gatewayLayer = useRef<L.LayerGroup | null>(null);
+  const [gateways, setGateways] = useState<LoRaWanGateway[]>([]);
+  const publicGatewayLayer = useRef<L.LayerGroup | null>(null);
+  const [publicGatewaysOn, setPublicGatewaysOn] = useState(false);
+  const [publicGateways, setPublicGateways] = useState<PublicGateway[]>([]);
   const heat = useRef<L.HeatLayer | null>(null);
   const svgRenderer = useRef<L.SVG | null>(null);
   const balls = useRef<Array<{ from: [number, number]; to: [number, number]; ball: L.Marker }>>([]);
@@ -287,6 +327,8 @@ export function MapTab(props: {
     linkLayer.current = L.layerGroup();
     layer.current = L.layerGroup().addTo(m);
     deviceLayer.current = L.layerGroup();
+    publicGatewayLayer.current = L.layerGroup().addTo(m);
+    gatewayLayer.current = L.layerGroup().addTo(m);
     map.current = m;
     // The tab bar, the install banner and rotation all change the map's box.
     const ro = new ResizeObserver(() => m.invalidateSize({ animate: false }));
@@ -303,6 +345,108 @@ export function MapTab(props: {
   useEffect(() => {
     if (visible) map.current?.invalidateSize({ animate: false });
   }, [visible]);
+
+  // LoRaWAN gateways — the base stations a basic-mode tag's uplink came in
+  // through. None for a mesh-only organisation.
+  useEffect(() => {
+    if (!orgId) {
+      setGateways([]);
+      return;
+    }
+    let cancelled = false;
+    api
+      .fetchGateways(orgId)
+      .then((res) => !cancelled && setGateways(res.gateways))
+      .catch(() => !cancelled && setGateways([]));
+    return () => {
+      cancelled = true;
+    };
+  }, [orgId, data.updatedAt]);
+
+  useEffect(() => {
+    const group = gatewayLayer.current;
+    if (!group) return;
+    group.clearLayers();
+    for (const gw of gateways) {
+      if (gw.lat === null || gw.lon === null) continue;
+      L.marker([gw.lat, gw.lon], { icon: gatewayIcon(), zIndexOffset: 900, keyboard: false })
+        .bindTooltip(
+          `LoRaWAN gateway ${escapeHtml(gw.name ?? gw.gatewayId ?? '')} · ${gw.tagCount} tag${gw.tagCount === 1 ? '' : 's'}`,
+          { direction: 'top', offset: [0, -12] },
+        )
+        .addTo(group);
+    }
+  }, [gateways]);
+
+  // A LoRaWAN organisation also sees the public gateways (Packet Broker) in
+  // whatever area the map shows — the same as the desktop map.
+  useEffect(() => {
+    setPublicGatewaysOn(false);
+    if (!orgId) return;
+    let cancelled = false;
+    api
+      .fetchDiscoveryMode(orgId)
+      .then((res) => !cancelled && setPublicGatewaysOn(res.publicGateways))
+      .catch(() => undefined);
+    return () => {
+      cancelled = true;
+    };
+  }, [orgId]);
+
+  // Re-asked a moment after the map settles (the server snaps and caches the
+  // area, so small pans are free), and dropped when zoomed out past the
+  // search's reach. A late answer for an area already left is ignored.
+  useEffect(() => {
+    const m = map.current;
+    if (!m || !orgId || !publicGatewaysOn) {
+      setPublicGateways([]);
+      return;
+    }
+    let seq = 0;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    const load = (): void => {
+      const bounds = m.getBounds();
+      const center = bounds.getCenter();
+      const radius = center.distanceTo(bounds.getNorthEast());
+      const mine = ++seq;
+      // An unsized map (hidden tab) has no real bounds yet.
+      if (!Number.isFinite(radius) || radius <= 0 || radius > PUBLIC_GATEWAY_RADIUS_LIMIT_M) {
+        setPublicGateways([]);
+        return;
+      }
+      api
+        .fetchPublicGateways(orgId, center.lat, center.lng, radius)
+        .then((res) => mine === seq && setPublicGateways(res.gateways))
+        .catch(() => mine === seq && setPublicGateways([]));
+    };
+    const schedule = (): void => {
+      if (timer) clearTimeout(timer);
+      timer = setTimeout(load, 500);
+    };
+    schedule();
+    m.on('moveend resize', schedule);
+    return () => {
+      seq++;
+      if (timer) clearTimeout(timer);
+      m.off('moveend resize', schedule);
+    };
+  }, [orgId, publicGatewaysOn]);
+
+  useEffect(() => {
+    const group = publicGatewayLayer.current;
+    if (!group) return;
+    group.clearLayers();
+    // One that already heard our tags, or was placed by hand, is drawn as ours.
+    const ours = new Set(gateways.map((g) => g.gatewayId).filter((id): id is string => id !== null));
+    const oursEui = new Set(gateways.map((g) => g.eui).filter((e): e is string => e !== null));
+    for (const gw of publicGateways) {
+      if (ours.has(gw.id) || (gw.eui && oursEui.has(gw.eui))) continue;
+      const network = gw.tenantId === 'ttn' ? 'The Things Network' : (gw.tenantId ?? 'unknown network');
+      L.marker([gw.lat, gw.lon], { icon: publicGatewayIcon(), zIndexOffset: 800, keyboard: false })
+        .bindTooltip(`Public gateway ${escapeHtml(gw.id)} · ${escapeHtml(network)}`, { direction: 'top', offset: [0, -8] })
+        .addTo(group);
+    }
+  }, [publicGateways, gateways]);
 
   useEffect(() => {
     const m = map.current;

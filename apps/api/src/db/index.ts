@@ -11,8 +11,13 @@ import type {
   DiscoveryPostDetail,
   DiscoveryReadingDetail,
   DiscoveryRoundDetail,
+  DiscoveryMode,
   DiscoverySource,
   AlertHistoryEntry,
+  GatewayReception,
+  LoRaWanGateway,
+  ManualGatewayRow,
+  ModeMismatchRow,
   HistoryReading,
   GeofenceRegion,
   GpsPoint,
@@ -248,6 +253,20 @@ CREATE TABLE IF NOT EXISTS geofences (
   PRIMARY KEY (org_id, region_id)
 );
 
+-- Which reader reported each geofence. A reader's events feed carries the full
+-- set of regions it currently knows, so each poll *replaces* that reader's
+-- rows here; a geofence no reader reports any more (edited into a new region,
+-- or deleted on the platform) is then pruned from geofences above instead of
+-- lingering beside its replacement.
+CREATE TABLE IF NOT EXISTS geofence_sources (
+  org_id       TEXT NOT NULL REFERENCES organisations(id) ON DELETE CASCADE,
+  region_id    TEXT NOT NULL,
+  device_imei  TEXT NOT NULL REFERENCES devices(imei) ON DELETE CASCADE,
+  PRIMARY KEY (org_id, region_id, device_imei)
+);
+
+CREATE INDEX IF NOT EXISTS geofence_sources_device ON geofence_sources(device_imei);
+
 -- One row per (discovery round, reading device, tag). The primary key is what
 -- makes ingest idempotent: every poll re-reads an overlapping window, and a
 -- row that was already written is simply replaced with the same values.
@@ -359,6 +378,73 @@ CREATE TABLE IF NOT EXISTS ttn_uplinks (
 );
 
 CREATE INDEX IF NOT EXISTS ttn_uplinks_device ON ttn_uplinks(device_imei, received_at DESC);
+
+-- Every LoRaWAN gateway that has passed on one of our uplinks, with the
+-- location it publishes (null when it keeps it private). Not owned by any
+-- organisation: a community gateway can hear several.
+CREATE TABLE IF NOT EXISTS ttn_gateways (
+  gateway_id    TEXT PRIMARY KEY,
+  eui           TEXT,
+  lat           REAL,
+  lon           REAL,
+  altitude      REAL,
+  last_seen_at  INTEGER NOT NULL
+);
+
+-- Which gateways heard which stored uplink, keyed like ttn_uplinks. What puts
+-- a basic-mode tag's reading next to the base station it came in through.
+CREATE TABLE IF NOT EXISTS ttn_uplink_gateways (
+  dev_eui      TEXT NOT NULL,
+  f_cnt        INTEGER NOT NULL,
+  bracket_at   INTEGER NOT NULL,
+  gateway_id   TEXT NOT NULL,
+  device_imei  TEXT NOT NULL,
+  tag_id       TEXT NOT NULL,
+  received_at  INTEGER NOT NULL,
+  rssi         REAL,
+  snr          REAL,
+  PRIMARY KEY (dev_eui, f_cnt, bracket_at, gateway_id)
+);
+
+CREATE INDEX IF NOT EXISTS ttn_uplink_gateways_device ON ttn_uplink_gateways(device_imei, received_at DESC);
+CREATE INDEX IF NOT EXISTS ttn_uplink_gateways_tag ON ttn_uplink_gateways(tag_id, received_at DESC);
+
+-- Gateways an admin placed on an organisation's map by hand, by coordinates
+-- or by right-clicking the map. gateway_id ties one to a TTN gateway, whose
+-- location this then overrides -- the fix for a gateway that keeps its own
+-- location private. Without one it is a plain landmark.
+CREATE TABLE IF NOT EXISTS manual_gateways (
+  id          TEXT PRIMARY KEY,
+  org_id      TEXT NOT NULL REFERENCES organisations(id) ON DELETE CASCADE,
+  name        TEXT NOT NULL,
+  gateway_id  TEXT,
+  lat         REAL NOT NULL,
+  lon         REAL NOT NULL,
+  created_at  INTEGER NOT NULL
+);
+
+CREATE UNIQUE INDEX IF NOT EXISTS manual_gateways_org_gateway
+  ON manual_gateways(org_id, gateway_id) WHERE gateway_id IS NOT NULL;
+
+-- Data refused because it arrived in the discovery mode its organisation does
+-- not run (organisations.discovery_mode). Nothing of the data itself is kept:
+-- this is the list that tells the organisation something allocated to it is
+-- configured for the other mode. One row per reader, sender and mode.
+CREATE TABLE IF NOT EXISTS mode_mismatches (
+  org_id          TEXT NOT NULL REFERENCES organisations(id) ON DELETE CASCADE,
+  device_imei     TEXT NOT NULL REFERENCES devices(imei) ON DELETE CASCADE,
+  -- Primary tag of a pushed campaign, the tag of a LoRaWAN uplink, '' for a
+  -- scraped log block.
+  sender          TEXT NOT NULL,
+  mode            TEXT NOT NULL,
+  source          TEXT NOT NULL,
+  detail          TEXT,
+  first_seen_at   INTEGER NOT NULL,
+  last_seen_at    INTEGER NOT NULL,
+  rejected_count  INTEGER NOT NULL DEFAULT 0,
+  reading_count   INTEGER NOT NULL DEFAULT 0,
+  PRIMARY KEY (org_id, device_imei, sender, mode)
+);
 
 CREATE TABLE IF NOT EXISTS ingest_runs (
   id               INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -573,6 +659,18 @@ export interface TtnUplinkInput {
   payloadHex: string;
   /** `bracketAt` is the slot, `deviceImei` the application's virtual reader. */
   reading: ReadingInput;
+  /** Every gateway that heard it, as the network server listed them. */
+  gateways?: TtnGatewayInput[];
+}
+
+export interface TtnGatewayInput {
+  gatewayId: string;
+  eui: string | null;
+  lat: number | null;
+  lon: number | null;
+  altitude: number | null;
+  rssi: number | null;
+  snr: number | null;
 }
 
 /** A raw `readings` row, snake_case as SQLite returns it — what the bot API ships. */
@@ -803,6 +901,47 @@ function migrateWideTagIds(db: DatabaseSyncType): void {
   }
 }
 
+/**
+ * The organisation's discovery mode, and its first value.
+ *
+ * Seeded once from what each organisation has actually received over the last
+ * 30 days: an advanced-mode reading always carries a hop count, a basic-mode
+ * one (a reader's basic campaign or a LoRaWAN uplink) never does. An
+ * organisation that has only seen one is set to it; one that has seen both, or
+ * nothing yet, is left unset for an admin to decide, and accepts both until
+ * then.
+ */
+function migrateOrgDiscoveryMode(db: DatabaseSyncType): void {
+  const columns = db.prepare('PRAGMA table_info(organisations)').all() as Array<{ name: string }>;
+  if (!columns.some((c) => c.name === 'discovery_mode')) {
+    db.exec('ALTER TABLE organisations ADD COLUMN discovery_mode TEXT');
+  }
+
+  const done = db.prepare("SELECT value FROM app_settings WHERE key = 'orgDiscoveryModeSeeded'").get();
+  if (done) return;
+  const since = Date.now() - 30 * 86_400_000;
+  db.prepare(
+    `UPDATE organisations SET discovery_mode = (
+       SELECT CASE
+                WHEN SUM(r.hops IS NOT NULL) > 0 AND SUM(r.hops IS NULL) = 0 THEN 'advanced'
+                WHEN SUM(r.hops IS NULL) > 0 AND SUM(r.hops IS NOT NULL) = 0 THEN 'basic'
+              END
+         FROM readings r JOIN devices d ON d.imei = r.device_imei
+        WHERE d.org_id = organisations.id AND r.bracket_at >= ?
+     )
+     WHERE discovery_mode IS NULL`,
+  ).run(since);
+  db.prepare("INSERT INTO app_settings (key, value) VALUES ('orgDiscoveryModeSeeded', ?)").run(String(Date.now()));
+}
+
+function asDiscoveryMode(value: unknown): DiscoveryMode | null {
+  return value === 'advanced' || value === 'basic' ? value : null;
+}
+
+function finiteOrNull(value: unknown): number | null {
+  return typeof value === 'number' && Number.isFinite(value) ? value : null;
+}
+
 function toBool(value: unknown): boolean {
   return Number(value) === 1;
 }
@@ -911,6 +1050,7 @@ export class Store {
     migrateIngestSource(this.db);
     migrateAlertHistoryPosition(this.db);
     migrateWideTagIds(this.db);
+    migrateOrgDiscoveryMode(this.db);
     bootstrapFoundingAdmin(this.db, foundingAdminUsername);
   }
 
@@ -950,7 +1090,7 @@ export class Store {
   listOrgs(): OrganisationRow[] {
     const rows = this.db
       .prepare(
-        `SELECT o.id, o.name, o.created_at,
+        `SELECT o.id, o.name, o.created_at, o.discovery_mode,
                 (SELECT COUNT(*) FROM user_orgs uo WHERE uo.org_id = o.id) AS user_count,
                 (SELECT COUNT(*) FROM devices d WHERE d.org_id = o.id)  AS device_count,
                 (SELECT COUNT(*) FROM org_tags t WHERE t.org_id = o.id) AS tag_count
@@ -961,6 +1101,7 @@ export class Store {
       id: string;
       name: string;
       created_at: number;
+      discovery_mode: string | null;
       user_count: number;
       device_count: number;
       tag_count: number;
@@ -972,6 +1113,266 @@ export class Store {
       userCount: r.user_count,
       deviceCount: r.device_count,
       tagCount: r.tag_count,
+      discoveryMode: asDiscoveryMode(r.discovery_mode),
+    }));
+  }
+
+  // --- Discovery mode ------------------------------------------------------
+
+  getOrgDiscoveryMode(orgId: string): DiscoveryMode | null {
+    const row = this.db.prepare('SELECT discovery_mode FROM organisations WHERE id = ?').get(orgId) as
+      | { discovery_mode: string | null }
+      | undefined;
+    return asDiscoveryMode(row?.discovery_mode);
+  }
+
+  /**
+   * Whether the organisation's tags report over LoRaWAN: it runs basic mode,
+   * or it has a TTN application mapped to it.
+   */
+  isLoRaWanOrg(orgId: string): boolean {
+    if (this.getOrgDiscoveryMode(orgId) === 'basic') return true;
+    const row = this.db
+      .prepare(
+        `SELECT 1 FROM ttn_applications a JOIN devices d ON d.imei = a.device_imei WHERE d.org_id = ? LIMIT 1`,
+      )
+      .get(orgId);
+    return row !== undefined;
+  }
+
+  setOrgDiscoveryMode(orgId: string, mode: DiscoveryMode | null): void {
+    this.db.prepare('UPDATE organisations SET discovery_mode = ? WHERE id = ?').run(mode, orgId);
+  }
+
+  /**
+   * Counts one refused campaign, log block or uplink against its sender. `at`
+   * is when it happened; one no newer than the last counted is a re-read and
+   * is not counted again.
+   */
+  recordModeMismatch(input: {
+    orgId: string;
+    deviceImei: string;
+    sender: string;
+    detail: string | null;
+    mode: DiscoveryMode;
+    source: DiscoverySource;
+    readingCount: number;
+    at: number;
+  }): void {
+    this.db
+      .prepare(
+        `INSERT INTO mode_mismatches
+           (org_id, device_imei, sender, mode, source, detail, first_seen_at, last_seen_at, rejected_count, reading_count)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, ?)
+         ON CONFLICT (org_id, device_imei, sender, mode) DO UPDATE SET
+           source         = excluded.source,
+           detail         = COALESCE(excluded.detail, mode_mismatches.detail),
+           first_seen_at  = MIN(mode_mismatches.first_seen_at, excluded.first_seen_at),
+           last_seen_at   = MAX(mode_mismatches.last_seen_at, excluded.last_seen_at),
+           rejected_count = mode_mismatches.rejected_count + 1,
+           reading_count  = mode_mismatches.reading_count + excluded.reading_count
+         -- The log scrape re-reads an overlapping window on every poll; a block
+         -- no newer than the last one counted has been counted already.
+         WHERE excluded.last_seen_at > mode_mismatches.last_seen_at`,
+      )
+      .run(
+        input.orgId,
+        input.deviceImei,
+        input.sender,
+        input.mode,
+        input.source,
+        input.detail,
+        input.at,
+        input.at,
+        input.readingCount,
+      );
+  }
+
+  /** Newest first. Every organisation's when `orgId` is left out. */
+  listModeMismatches(orgId?: string): ModeMismatchRow[] {
+    const rows = this.db
+      .prepare(
+        `SELECT m.*, d.label AS device_label
+           FROM mode_mismatches m LEFT JOIN devices d ON d.imei = m.device_imei
+          ${orgId ? 'WHERE m.org_id = ?' : ''}
+          ORDER BY m.last_seen_at DESC`,
+      )
+      .all(...(orgId ? [orgId] : [])) as Array<Record<string, unknown>>;
+    return rows.map((r) => ({
+      orgId: String(r['org_id']),
+      deviceImei: String(r['device_imei']),
+      deviceLabel: typeof r['device_label'] === 'string' && r['device_label'] !== '' ? r['device_label'] : null,
+      sender: String(r['sender']),
+      detail: typeof r['detail'] === 'string' ? r['detail'] : null,
+      mode: asDiscoveryMode(r['mode']) ?? 'basic',
+      source: asDiscoverySource(r['source']),
+      firstSeenAt: Number(r['first_seen_at']),
+      lastSeenAt: Number(r['last_seen_at']),
+      rejectedCount: Number(r['rejected_count']),
+      readingCount: Number(r['reading_count']),
+    }));
+  }
+
+  /** An admin's "dealt with": the list starts again from the next refusal. */
+  clearModeMismatches(orgId: string): void {
+    this.db.prepare('DELETE FROM mode_mismatches WHERE org_id = ?').run(orgId);
+  }
+
+  // --- LoRaWAN gateways ----------------------------------------------------
+
+  /**
+   * The gateways that heard an organisation's LoRaWAN tags since `sinceMs`,
+   * with where each one is (when it says).
+   */
+  listOrgGateways(orgId: string, sinceMs: number): LoRaWanGateway[] {
+    // Heard gateways first, each with a hand-placed position overriding the
+    // one it publishes (or fills in for none).
+    const rows = this.db
+      .prepare(
+        `SELECT g.gateway_id, g.eui, g.altitude,
+                COALESCE(m.lat, g.lat) AS lat, COALESCE(m.lon, g.lon) AS lon,
+                m.id AS manual_id, m.name,
+                MAX(ug.received_at) AS last_seen_at,
+                COUNT(*) AS uplink_count,
+                COUNT(DISTINCT ug.tag_id) AS tag_count,
+                MAX(ug.rssi) AS best_rssi
+           FROM ttn_uplink_gateways ug
+           JOIN devices d ON d.imei = ug.device_imei
+           JOIN ttn_gateways g ON g.gateway_id = ug.gateway_id
+           LEFT JOIN manual_gateways m ON m.org_id = d.org_id AND m.gateway_id = g.gateway_id
+          WHERE d.org_id = ? AND ug.received_at >= ?
+          GROUP BY g.gateway_id
+          ORDER BY uplink_count DESC`,
+      )
+      .all(orgId, sinceMs) as Array<Record<string, unknown>>;
+    const heard: LoRaWanGateway[] = rows.map((r) => ({
+      gatewayId: String(r['gateway_id']),
+      manualId: typeof r['manual_id'] === 'string' ? r['manual_id'] : null,
+      name: typeof r['name'] === 'string' ? r['name'] : null,
+      eui: typeof r['eui'] === 'string' ? r['eui'] : null,
+      lat: finiteOrNull(r['lat']),
+      lon: finiteOrNull(r['lon']),
+      altitude: r['manual_id'] ? null : finiteOrNull(r['altitude']),
+      lastSeenAt: Number(r['last_seen_at']),
+      uplinkCount: Number(r['uplink_count']),
+      tagCount: Number(r['tag_count']),
+      bestRssi: finiteOrNull(r['best_rssi']),
+    }));
+
+    // Then every hand-placed gateway that heard nothing in the window.
+    const used = new Set(heard.map((g) => g.manualId).filter((id): id is string => id !== null));
+    const placed = this.listManualGateways(orgId)
+      .filter((m) => !used.has(m.id))
+      .map(
+        (m): LoRaWanGateway => ({
+          gatewayId: m.gatewayId,
+          manualId: m.id,
+          name: m.name,
+          eui: null,
+          lat: m.lat,
+          lon: m.lon,
+          altitude: null,
+          lastSeenAt: null,
+          uplinkCount: 0,
+          tagCount: 0,
+          bestRssi: null,
+        }),
+      );
+    return [...heard, ...placed];
+  }
+
+  // --- Hand-placed gateways ------------------------------------------------
+
+  /** Every organisation's when `orgId` is left out, by organisation then name. */
+  listManualGateways(orgId?: string): ManualGatewayRow[] {
+    const rows = this.db
+      .prepare(
+        `SELECT m.*, o.name AS org_name
+           FROM manual_gateways m LEFT JOIN organisations o ON o.id = m.org_id
+          ${orgId ? 'WHERE m.org_id = ?' : ''}
+          ORDER BY o.name COLLATE NOCASE, m.name COLLATE NOCASE`,
+      )
+      .all(...(orgId ? [orgId] : [])) as Array<Record<string, unknown>>;
+    return rows.map((r) => ({
+      id: String(r['id']),
+      orgId: String(r['org_id']),
+      orgName: typeof r['org_name'] === 'string' ? r['org_name'] : null,
+      name: String(r['name']),
+      gatewayId: typeof r['gateway_id'] === 'string' ? r['gateway_id'] : null,
+      lat: Number(r['lat']),
+      lon: Number(r['lon']),
+      createdAt: Number(r['created_at']),
+    }));
+  }
+
+  getManualGateway(id: string): ManualGatewayRow | null {
+    return this.listManualGateways().find((g) => g.id === id) ?? null;
+  }
+
+  /** Null when another of the organisation's gateways already stands for that TTN gateway id. */
+  findManualGatewayByGatewayId(orgId: string, gatewayId: string): ManualGatewayRow | null {
+    return this.listManualGateways(orgId).find((g) => g.gatewayId === gatewayId) ?? null;
+  }
+
+  createManualGateway(input: {
+    id: string;
+    orgId: string;
+    name: string;
+    gatewayId: string | null;
+    lat: number;
+    lon: number;
+  }): void {
+    this.db
+      .prepare('INSERT INTO manual_gateways (id, org_id, name, gateway_id, lat, lon, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)')
+      .run(input.id, input.orgId, input.name, input.gatewayId, input.lat, input.lon, Date.now());
+  }
+
+  updateManualGateway(
+    id: string,
+    patch: { name?: string; gatewayId?: string | null; lat?: number; lon?: number; orgId?: string },
+  ): void {
+    const current = this.getManualGateway(id);
+    if (!current) return;
+    const next = { ...current, ...patch };
+    this.db
+      .prepare('UPDATE manual_gateways SET org_id = ?, name = ?, gateway_id = ?, lat = ?, lon = ? WHERE id = ?')
+      .run(next.orgId, next.name, next.gatewayId, next.lat, next.lon, id);
+  }
+
+  deleteManualGateway(id: string): void {
+    this.db.prepare('DELETE FROM manual_gateways WHERE id = ?').run(id);
+  }
+
+  /** Every gateway that heard the tag's newest stored uplink in this organisation, strongest first. */
+  listTagGatewayReceptions(orgId: string, tagId: string): GatewayReception[] {
+    const latest = this.db
+      .prepare(
+        `SELECT ug.dev_eui, ug.f_cnt, ug.bracket_at
+           FROM ttn_uplink_gateways ug JOIN devices d ON d.imei = ug.device_imei
+          WHERE d.org_id = ? AND ug.tag_id = ?
+          ORDER BY ug.received_at DESC LIMIT 1`,
+      )
+      .get(orgId, tagId) as { dev_eui: string; f_cnt: number; bracket_at: number } | undefined;
+    if (!latest) return [];
+    const rows = this.db
+      .prepare(
+        `SELECT ug.gateway_id, ug.rssi, ug.snr, ug.received_at, m.name,
+                COALESCE(m.lat, g.lat) AS lat, COALESCE(m.lon, g.lon) AS lon
+           FROM ttn_uplink_gateways ug
+           LEFT JOIN ttn_gateways g ON g.gateway_id = ug.gateway_id
+           LEFT JOIN manual_gateways m ON m.org_id = ? AND m.gateway_id = ug.gateway_id
+          WHERE ug.dev_eui = ? AND ug.f_cnt = ? AND ug.bracket_at = ?
+          ORDER BY ug.rssi DESC`,
+      )
+      .all(orgId, latest.dev_eui, latest.f_cnt, latest.bracket_at) as Array<Record<string, unknown>>;
+    return rows.map((r) => ({
+      gatewayId: String(r['gateway_id']),
+      name: typeof r['name'] === 'string' ? r['name'] : null,
+      lat: finiteOrNull(r['lat']),
+      lon: finiteOrNull(r['lon']),
+      rssi: finiteOrNull(r['rssi']),
+      snr: finiteOrNull(r['snr']),
+      receivedAt: Number(r['received_at']),
     }));
   }
 
@@ -1826,19 +2227,48 @@ export class Store {
 
   // --- Geofences -------------------------------------------------------------
 
-  /** Replaces (or adds) each region by its own id — same idempotent-on-reingest shape as `writeReadings`. */
-  upsertGeofences(orgId: string, regions: GeofenceRegion[]): void {
-    const stmt = this.db.prepare(
+  /**
+   * Stores the full set of regions one reader currently reports, replacing
+   * whatever that reader reported before. A region it no longer reports loses
+   * this reader as a source, and a region left with no source at all (and any
+   * row from before sources were tracked) is deleted — which is what stops an
+   * edited geofence showing beside its old shape. Returns how many regions
+   * were pruned.
+   */
+  replaceDeviceGeofences(orgId: string, imei: string, regions: GeofenceRegion[]): number {
+    const upsert = this.db.prepare(
       `INSERT OR REPLACE INTO geofences (org_id, region_id, name, color, coordinates, updated_at)
        VALUES (?, ?, ?, ?, ?, ?)`,
+    );
+    const addSource = this.db.prepare(
+      'INSERT OR IGNORE INTO geofence_sources (org_id, region_id, device_imei) VALUES (?, ?, ?)',
+    );
+    const prune = this.db.prepare(
+      `DELETE FROM geofences
+        WHERE org_id = ?
+          AND NOT EXISTS (SELECT 1 FROM geofence_sources s
+                           WHERE s.org_id = geofences.org_id AND s.region_id = geofences.region_id)`,
     );
     const now = Date.now();
     this.db.exec('BEGIN');
     try {
+      // Every org this reader fed before, as well as its current one: a reader
+      // moved to another organisation stops vouching for the old one's regions.
+      const orgs = new Set<string>([orgId]);
+      const previous = this.db
+        .prepare('SELECT DISTINCT org_id FROM geofence_sources WHERE device_imei = ?')
+        .all(imei) as Array<{ org_id: string }>;
+      for (const r of previous) orgs.add(r.org_id);
+
+      this.db.prepare('DELETE FROM geofence_sources WHERE device_imei = ?').run(imei);
       for (const r of regions) {
-        stmt.run(orgId, r.regionId, r.name, r.color, JSON.stringify(r.coordinates), now);
+        upsert.run(orgId, r.regionId, r.name, r.color, JSON.stringify(r.coordinates), now);
+        addSource.run(orgId, r.regionId, imei);
       }
+      let pruned = 0;
+      for (const org of orgs) pruned += Number(prune.run(org).changes);
       this.db.exec('COMMIT');
+      return pruned;
     } catch (err) {
       this.db.exec('ROLLBACK');
       throw err;
@@ -2080,6 +2510,30 @@ export class Store {
       );
       roundStmt.run(r.bracketAt, r.deviceImei, r.bracketAt, r.deviceImei, input.receivedAt);
       const count = countStmt.get(r.bracketAt, r.deviceImei) as { tag_count: number };
+
+      if (input.gateways && input.gateways.length > 0) {
+        // A gateway's last published location wins; one that stops publishing
+        // keeps the last one it did.
+        const gatewayStmt = this.db.prepare(
+          `INSERT INTO ttn_gateways (gateway_id, eui, lat, lon, altitude, last_seen_at)
+           VALUES (?, ?, ?, ?, ?, ?)
+           ON CONFLICT (gateway_id) DO UPDATE SET
+             eui          = COALESCE(excluded.eui, ttn_gateways.eui),
+             lat          = COALESCE(excluded.lat, ttn_gateways.lat),
+             lon          = COALESCE(excluded.lon, ttn_gateways.lon),
+             altitude     = COALESCE(excluded.altitude, ttn_gateways.altitude),
+             last_seen_at = MAX(ttn_gateways.last_seen_at, excluded.last_seen_at)`,
+        );
+        const heardStmt = this.db.prepare(
+          `INSERT OR IGNORE INTO ttn_uplink_gateways
+             (dev_eui, f_cnt, bracket_at, gateway_id, device_imei, tag_id, received_at, rssi, snr)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        );
+        for (const g of input.gateways) {
+          gatewayStmt.run(g.gatewayId, g.eui, g.lat, g.lon, g.altitude, input.receivedAt);
+          heardStmt.run(input.devEui, input.fCnt, r.bracketAt, g.gatewayId, r.deviceImei, r.tagId, input.receivedAt, g.rssi, g.snr);
+        }
+      }
       this.db.exec('COMMIT');
       return { duplicate: false, newRound, tagCount: Number(count.tag_count) };
     } catch (err) {

@@ -1,6 +1,6 @@
 import { Hono } from 'hono';
 import { nanoid } from 'nanoid';
-import { normalizeTagId, parseTagIdList, type IngestMode, type UserRole } from '@tagexplore/core';
+import { normalizeTagId, parseTagIdList, type DiscoveryMode, type IngestMode, type UserRole } from '@tagexplore/core';
 import { hashPassword } from '../auth/password.js';
 import { currentUser } from '../auth/session.js';
 import type { Config } from '../config.js';
@@ -101,13 +101,39 @@ export function createAdminApi(deps: AdminDeps): Hono<Env> {
     if (!deps.store.getOrg(id)) return c.json({ error: 'No organisation with that id.' }, 404);
 
     const body = (await c.req.json().catch(() => ({}))) as Record<string, unknown>;
-    const name = typeof body['name'] === 'string' ? body['name'].trim() : '';
-    if (!name) return c.json({ error: 'An organisation needs a name.' }, 400);
 
-    const clash = deps.store.getOrgByName(name);
-    if (clash && clash.id !== id) return c.json({ error: 'There is already an organisation with that name.' }, 409);
+    // Either field alone, or both. `discoveryMode: null` unsets it, which
+    // goes back to accepting both modes.
+    let mode: DiscoveryMode | null | undefined;
+    if ('discoveryMode' in body) {
+      const raw = body['discoveryMode'];
+      if (raw !== null && raw !== 'advanced' && raw !== 'basic') {
+        return c.json({ error: 'discoveryMode must be "advanced", "basic" or null.' }, 400);
+      }
+      mode = raw;
+    }
 
-    deps.store.renameOrg(id, name);
+    let name: string | undefined;
+    if ('name' in body || mode === undefined) {
+      name = typeof body['name'] === 'string' ? body['name'].trim() : '';
+      if (!name) return c.json({ error: 'An organisation needs a name.' }, 400);
+      const clash = deps.store.getOrgByName(name);
+      if (clash && clash.id !== id) return c.json({ error: 'There is already an organisation with that name.' }, 409);
+    }
+
+    if (name !== undefined) deps.store.renameOrg(id, name);
+    if (mode !== undefined) deps.store.setOrgDiscoveryMode(id, mode);
+    return c.json({ ok: true });
+  });
+
+  /** Every organisation's refused wrong-mode senders, newest first. */
+  api.get('/mode-mismatches', (c) => c.json({ mismatches: deps.store.listModeMismatches() }));
+
+  /** Clears an organisation's list once whatever was misconfigured has been dealt with. */
+  api.delete('/orgs/:id/mode-mismatches', (c) => {
+    const id = c.req.param('id');
+    if (!deps.store.getOrg(id)) return c.json({ error: 'No organisation with that id.' }, 404);
+    deps.store.clearModeMismatches(id);
     return c.json({ ok: true });
   });
 
@@ -440,6 +466,50 @@ export function createAdminApi(deps: AdminDeps): Hono<Env> {
     return c.json({ ok: true });
   });
 
+  // --- Hand-placed LoRaWAN gateways ----------------------------------------
+
+  api.get('/gateways', (c) => c.json({ gateways: deps.store.listManualGateways() }));
+
+  /** Places a gateway on an organisation's map, by coordinates or a right-click on the map. */
+  api.post('/gateways', async (c) => {
+    const body = (await c.req.json().catch(() => ({}))) as Record<string, unknown>;
+    const parsed = parseGatewayBody(body, true);
+    if ('error' in parsed) return c.json({ error: parsed.error }, 400);
+    const { orgId, name, gatewayId, lat, lon } = parsed as Required<GatewayFields>;
+    if (!deps.store.getOrg(orgId)) return c.json({ error: 'No organisation with that id.' }, 404);
+    if (gatewayId && deps.store.findManualGatewayByGatewayId(orgId, gatewayId)) {
+      return c.json({ error: `Gateway ${gatewayId} is already placed for this organisation.` }, 409);
+    }
+    const id = nanoid(12);
+    deps.store.createManualGateway({ id, orgId, name, gatewayId: gatewayId ?? null, lat, lon });
+    return c.json({ gateway: deps.store.getManualGateway(id) }, 201);
+  });
+
+  api.patch('/gateways/:id', async (c) => {
+    const id = c.req.param('id');
+    const current = deps.store.getManualGateway(id);
+    if (!current) return c.json({ error: 'No gateway with that id.' }, 404);
+    const body = (await c.req.json().catch(() => ({}))) as Record<string, unknown>;
+    const parsed = parseGatewayBody(body, false);
+    if ('error' in parsed) return c.json({ error: parsed.error }, 400);
+    if (parsed.orgId !== undefined && !deps.store.getOrg(parsed.orgId)) {
+      return c.json({ error: 'No organisation with that id.' }, 404);
+    }
+    const orgId = parsed.orgId ?? current.orgId;
+    const gatewayId = parsed.gatewayId === undefined ? current.gatewayId : parsed.gatewayId;
+    const clash = gatewayId ? deps.store.findManualGatewayByGatewayId(orgId, gatewayId) : null;
+    if (clash && clash.id !== id) return c.json({ error: `Gateway ${gatewayId} is already placed for this organisation.` }, 409);
+    deps.store.updateManualGateway(id, parsed);
+    return c.json({ gateway: deps.store.getManualGateway(id) });
+  });
+
+  api.delete('/gateways/:id', (c) => {
+    const id = c.req.param('id');
+    if (!deps.store.getManualGateway(id)) return c.json({ error: 'No gateway with that id.' }, 404);
+    deps.store.deleteManualGateway(id);
+    return c.json({ ok: true });
+  });
+
   // --- Tag whitelist -------------------------------------------------------
 
   api.get('/orgs/:id/tags', (c) => {
@@ -518,4 +588,58 @@ export function createAdminApi(deps: AdminDeps): Hono<Env> {
   });
 
   return api;
+}
+
+interface GatewayFields {
+  orgId?: string;
+  name?: string;
+  gatewayId?: string | null;
+  lat?: number;
+  lon?: number;
+}
+
+/** TTN gateway ids, plus the `packetbroker:<net>:<id>` form the ingest names forwarded ones by. */
+const GATEWAY_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9:._-]{0,99}$/;
+
+/**
+ * Validates a hand-placed gateway's fields. On create every field but the
+ * gateway id is required; on update only the ones present are checked. A
+ * blank gateway id unties it from TTN.
+ */
+function parseGatewayBody(body: Record<string, unknown>, create: boolean): GatewayFields | { error: string } {
+  const out: GatewayFields = {};
+  if (create || 'orgId' in body) {
+    if (typeof body['orgId'] !== 'string' || !body['orgId']) return { error: 'orgId is required.' };
+    out.orgId = body['orgId'];
+  }
+  if (create || 'name' in body) {
+    const name = typeof body['name'] === 'string' ? body['name'].trim() : '';
+    if (!name || name.length > 80) return { error: 'A gateway needs a name of at most 80 characters.' };
+    out.name = name;
+  }
+  if ('gatewayId' in body) {
+    const raw = body['gatewayId'];
+    const id = typeof raw === 'string' ? raw.trim() : raw === null ? '' : undefined;
+    if (id === undefined) return { error: 'gatewayId must be a string or null.' };
+    if (id && !GATEWAY_ID_PATTERN.test(id)) return { error: 'That is not a valid TTN gateway id.' };
+    out.gatewayId = id || null;
+  }
+  if (create || 'lat' in body || 'lon' in body) {
+    const lat = Number(body['lat']);
+    const lon = Number(body['lon']);
+    if (
+      typeof body['lat'] !== 'number' ||
+      typeof body['lon'] !== 'number' ||
+      !Number.isFinite(lat) ||
+      !Number.isFinite(lon) ||
+      Math.abs(lat) > 90 ||
+      Math.abs(lon) > 180 ||
+      (lat === 0 && lon === 0)
+    ) {
+      return { error: 'lat and lon must be a real position in decimal degrees.' };
+    }
+    out.lat = lat;
+    out.lon = lon;
+  }
+  return out;
 }

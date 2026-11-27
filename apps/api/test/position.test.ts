@@ -79,6 +79,37 @@ describe('pollDevicePosition', () => {
     expect(store.listGeofences(ORG)).toHaveLength(1);
   });
 
+  it('replaces the reader’s geofences, so a changed region does not show beside its old shape', async () => {
+    const triangle = [
+      { latitude: -33.9, longitude: 18.8 },
+      { latitude: -33.8, longitude: 18.8 },
+      { latitude: -33.8, longitude: 18.9 },
+    ];
+    stubEventsApi({ regions: [{ id: 4330, name: 'Old', coordinates: triangle }] });
+    await pollDevicePosition(store, config, undefined, DEVICE);
+
+    stubEventsApi({ regions: [{ id: 4330, name: 'Old', deleted: true, coordinates: triangle }, { id: 5001, name: 'New', coordinates: triangle }] });
+    const result = await pollDevicePosition(store, config, undefined, DEVICE);
+
+    expect(result.geofencesPruned).toBe(1);
+    expect(store.listGeofences(ORG).map((g) => g.name)).toEqual(['New']);
+  });
+
+  it('leaves geofences alone when the event carries no region list', async () => {
+    const triangle = [
+      { latitude: -33.9, longitude: 18.8 },
+      { latitude: -33.8, longitude: 18.8 },
+      { latitude: -33.8, longitude: 18.9 },
+    ];
+    stubEventsApi({ regions: [{ id: 4330, name: 'Etse', coordinates: triangle }] });
+    await pollDevicePosition(store, config, undefined, DEVICE);
+
+    stubEventsApi({ gpsLatitude: -33.9637, gpsLongitude: 18.8383, timestamp: new Date(T0).toISOString() });
+    await pollDevicePosition(store, config, undefined, DEVICE);
+
+    expect(store.listGeofences(ORG)).toHaveLength(1);
+  });
+
   it('announces both, so every browser watching this org re-reads', async () => {
     stubEventsApi({
       gpsLatitude: -33.9637,

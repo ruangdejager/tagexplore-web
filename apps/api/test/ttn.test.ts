@@ -7,6 +7,7 @@ import { Store } from '../src/db/index.js';
 import { createLiveBus, type LiveEvent } from '../src/events/bus.js';
 import {
   decodeLoRaWanReport,
+  parseRxGateway,
   parseTtnWebhook,
   reportToTagReading,
   slotFor,
@@ -224,6 +225,24 @@ describe('slotFor', () => {
   });
 });
 
+describe('parseRxGateway', () => {
+  it('names a Packet Broker frame by the forwarding gateway, not packetbroker', () => {
+    expect(
+      parseRxGateway({
+        gateway_ids: { gateway_id: 'packetbroker' },
+        packet_broker: { forwarder_net_id: '000013', forwarder_gateway_id: 'their-gw', forwarder_gateway_eui: 'aa00bb00cc00dd00' },
+        rssi: -110,
+      }),
+    ).toMatchObject({ gatewayId: 'packetbroker:000013:their-gw', eui: 'AA00BB00CC00DD00', rssi: -110 });
+  });
+
+  it('treats a (0, 0) location as none', () => {
+    expect(
+      parseRxGateway({ gateway_ids: { gateway_id: 'gw' }, location: { latitude: 0, longitude: 0 } }),
+    ).toMatchObject({ lat: null, lon: null, altitude: null });
+  });
+});
+
 describe('parseTtnWebhook', () => {
   it('takes the best RSSI across every gateway', () => {
     const parsed = parseTtnWebhook(uplinkBody({ rssi: [-112, -87, -95] }), 0);
@@ -326,6 +345,72 @@ describe('POST /api/ingest/ttn', () => {
     expect(json.error).toContain('someone-elses-app');
     expect(warn).toHaveBeenCalledWith(expect.stringContaining('not mapped to an organisation'));
     expect(store.listReadingsWindow(ORG, 0, Number.MAX_SAFE_INTEGER)).toHaveLength(0);
+  });
+
+  it('refuses an uplink for an advanced-mode organisation, and lists the tag', async () => {
+    store.setOrgDiscoveryMode(ORG, 'advanced');
+    const res = await post(uplinkBody());
+    expect(res.status).toBe(200);
+    expect(await res.json()).toMatchObject({ ok: false, outcome: 'mode-mismatch', tagId: '01A2ABCD' });
+    expect(readings()).toHaveLength(0);
+
+    await post(uplinkBody({ fCnt: 43, receivedAt: T_LATE }));
+    expect(store.listModeMismatches(ORG)).toEqual([
+      expect.objectContaining({
+        deviceImei: VIRTUAL_IMEI,
+        sender: '01A2ABCD',
+        detail: 'collar-0001 · 0080E115000ABCDE',
+        mode: 'basic',
+        source: 'ttn',
+        rejectedCount: 2,
+      }),
+    ]);
+  });
+
+  it('stores an uplink for a basic-mode organisation', async () => {
+    store.setOrgDiscoveryMode(ORG, 'basic');
+    const res = await post(uplinkBody());
+    expect(await res.json()).toMatchObject({ outcome: 'stored' });
+  });
+
+  it('records the gateways that heard an uplink, with their published location', async () => {
+    const body = uplinkBody({ rssi: [-101, -88] });
+    const rx = (body['uplink_message'] as { rx_metadata: Array<Record<string, unknown>> }).rx_metadata;
+    rx[0]!['location'] = { latitude: -33.95, longitude: 18.85, altitude: 120, source: 'SOURCE_REGISTRY' };
+    // gw-1 publishes no location.
+    await post(body);
+
+    const gateways = store.listOrgGateways(ORG, 0);
+    expect(gateways.map((g) => g.gatewayId).sort()).toEqual(['gw-0', 'gw-1']);
+    expect(gateways.find((g) => g.gatewayId === 'gw-0')).toMatchObject({ lat: -33.95, lon: 18.85, altitude: 120, uplinkCount: 1, tagCount: 1 });
+    expect(gateways.find((g) => g.gatewayId === 'gw-1')).toMatchObject({ lat: null, lon: null });
+
+    const heard = store.listTagGatewayReceptions(ORG, '01A2ABCD');
+    expect(heard.map((h) => [h.gatewayId, h.rssi])).toEqual([
+      ['gw-1', -88],
+      ['gw-0', -101],
+    ]);
+    expect(store.listOrgGateways('org-b', 0)).toEqual([]);
+  });
+
+  it('places a gateway that keeps its location private where an admin put it', async () => {
+    await post(uplinkBody({ rssi: [-101, -88] }));
+    // gw-1 publishes no location; gw-0 is moved by hand.
+    store.createManualGateway({ id: 'm1', orgId: ORG, name: 'Barn roof', gatewayId: 'gw-1', lat: -33.91, lon: 18.81 });
+    store.createManualGateway({ id: 'm2', orgId: ORG, name: 'Spare', gatewayId: null, lat: -33.92, lon: 18.82 });
+
+    const gateways = store.listOrgGateways(ORG, 0);
+    expect(gateways.find((g) => g.gatewayId === 'gw-1')).toMatchObject({ manualId: 'm1', name: 'Barn roof', lat: -33.91, lon: 18.81, uplinkCount: 1 });
+    expect(gateways.find((g) => g.manualId === 'm2')).toMatchObject({ gatewayId: null, uplinkCount: 0, lastSeenAt: null });
+    expect(gateways).toHaveLength(3);
+
+    expect(store.listTagGatewayReceptions(ORG, '01A2ABCD').find((r) => r.gatewayId === 'gw-1')).toMatchObject({
+      name: 'Barn roof',
+      lat: -33.91,
+      lon: 18.81,
+    });
+    // Another organisation's hand-placed entry for the same gateway changes nothing here.
+    expect(store.listOrgGateways('org-b', 0)).toEqual([]);
   });
 
   it('stores an uplink as a basic-mode reading in its slot round', async () => {

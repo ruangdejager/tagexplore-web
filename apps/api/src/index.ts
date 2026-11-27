@@ -15,6 +15,7 @@ import { createAlertNotifier, resolveVapidKeys } from './push/alertNotifier.js';
 import { createAccountApi } from './routes/account.js';
 import { createAdminApi } from './routes/admin.js';
 import { createApi } from './routes/api.js';
+import { createPublicGatewaySource } from './lorawan/publicGateways.js';
 import { createAuthApi } from './routes/auth.js';
 import { createBotApi, createProvisionApi } from './routes/bot.js';
 import { createPushApi } from './routes/push.js';
@@ -74,7 +75,15 @@ app.route('/api/v2018-02-04/units', createTagDiscoveryApi({ store, config, bus, 
 app.route('/api/ingest', createTtnApi({ store, config, bus }));
 // The mobile app's notification settings and server-side alert list.
 app.route('/api/push', createPushApi({ store, notifier }));
-app.route('/api', createApi({ store, config, bus }));
+app.route(
+  '/api',
+  createApi({
+    store,
+    config,
+    bus,
+    ...(config.publicGatewaysApiBase ? { publicGateways: createPublicGatewaySource(config.publicGatewaysApiBase) } : {}),
+  }),
+);
 
 // --- Static hosting -------------------------------------------------------
 // In development Vite serves the front end and proxies /api here, so this only

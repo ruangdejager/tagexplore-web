@@ -97,6 +97,19 @@ export function createTtnApi(deps: TtnApiDeps): Hono {
       case 'malformed':
         console.warn(`[ttn] ${who} payload=${hex} malformed: ${result.error}`);
         return c.json({ ok: false, outcome: result.outcome, error: result.error }, 400);
+      case 'mode-mismatch':
+        // A 200: the uplink is fine and resending it changes nothing. It is
+        // listed for the organisation instead (mode_mismatches).
+        console.warn(`[ttn] ${who} tag=${result.tagId} refused: organisation runs advanced discovery, not basic`);
+        return c.json(
+          {
+            ok: false,
+            outcome: result.outcome,
+            tagId: result.tagId,
+            error: 'This organisation runs advanced (mesh) discovery; basic-mode LoRaWAN uplinks are refused.',
+          },
+          200,
+        );
       default:
         console.info(
           `[ttn] ${who} payload=${hex} rssi=${uplink.bestRssi ?? '-'} gateways=${uplink.gatewayCount} ` +

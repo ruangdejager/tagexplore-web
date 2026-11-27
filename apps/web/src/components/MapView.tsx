@@ -10,7 +10,10 @@ import {
   type DeviceRow,
   type DiscoveryWindow,
   pointInGeofence,
+  type GatewayReception,
   type GeofenceRegion,
+  type LoRaWanGateway,
+  type PublicGateway,
   type GeofenceStats,
   type GpsPoint,
   type LinkReading,
@@ -96,6 +99,17 @@ interface Props {
   /** The geofence in highlight view, or null. Only it is drawn, and everything outside it greys out. */
   highlightRegionId: string | null;
   onHighlightChange: (regionId: string | null) => void;
+  /** LoRaWAN gateways that heard this organisation's tags — the base stations basic-mode data came through. */
+  gateways?: LoRaWanGateway[];
+  /** The gateways that heard the selected tag's newest uplink, drawn as lines from the tag. */
+  selectedTagGateways?: GatewayReception[];
+  /** Given (admins only): the right-click menu offers "Add gateway here". */
+  onAddGateway?: (lat: number, lon: number) => void;
+  /**
+   * A LoRaWAN organisation: draw the public gateways (Packet Broker) in
+   * whatever area the map is showing, re-read as it is panned and zoomed.
+   */
+  showPublicGateways?: boolean;
 }
 
 /**
@@ -181,6 +195,50 @@ function positionNote(device: DeviceRow): string {
   return '';
 }
 
+/** A LoRaWAN gateway: a mast with radio arcs, in blue so it never reads as a tag or a reader. */
+function gatewayIcon(dimmed: boolean): L.DivIcon {
+  return L.divIcon({
+    className: '',
+    html:
+      `<div class="gateway-icon${dimmed ? ' dimmed' : ''}">` +
+      '<svg viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2" stroke-linecap="round">' +
+      '<path d="M12 11v10M9 21h6M12 11l-3 10M12 11l3 10"/>' +
+      '<path d="M8.5 7.5a5 5 0 0 0 0 7M15.5 7.5a5 5 0 0 1 0 7"/>' +
+      '<circle cx="12" cy="11" r="1.5" fill="#fff"/></svg></div>',
+    iconSize: [26, 26],
+    iconAnchor: [13, 13],
+  });
+}
+
+/** A public gateway that has not heard our tags: the same mast, smaller and hollow. */
+function publicGatewayIcon(): L.DivIcon {
+  return L.divIcon({
+    className: '',
+    html:
+      '<div class="gateway-icon public"><svg viewBox="0 0 24 24" fill="none" stroke="#2f6fd6" stroke-width="2.4" stroke-linecap="round">' +
+      '<path d="M12 11v10M12 11l-3 10M12 11l3 10"/><path d="M8.5 7.5a5 5 0 0 0 0 7M15.5 7.5a5 5 0 0 1 0 7"/></svg></div>',
+    iconSize: [18, 18],
+    iconAnchor: [9, 9],
+  });
+}
+
+/** Past this the map shows too much country for a gateway search (matches the server's cap). */
+const PUBLIC_GATEWAY_RADIUS_LIMIT_M = 200_000;
+
+function agoLabel(ms: number): string {
+  const minutes = Math.max(0, Math.round((Date.now() - ms) / 60_000));
+  if (minutes < 60) return `${minutes} min ago`;
+  const hours = Math.round(minutes / 60);
+  return hours < 48 ? `${hours} h ago` : `${Math.round(hours / 24)} d ago`;
+}
+
+const GATEWAY_COLOR = '#2f6fd6';
+
+/** A hand-typed gateway name goes into tooltip HTML. */
+function escapeHtml(text: string): string {
+  return text.replace(/[&<>"']/g, (ch) => `&#${ch.charCodeAt(0)};`);
+}
+
 /** The "ball" travelling along a link line — plain positioning only; its
  *  look lives entirely in CSS so the animation loop just has to move it. */
 function linkBallIcon(): L.DivIcon {
@@ -259,6 +317,10 @@ export function MapView({
   geofenceStats: geofenceStatsMap,
   highlightRegionId,
   onHighlightChange,
+  gateways = [],
+  selectedTagGateways = [],
+  onAddGateway,
+  showPublicGateways = false,
   children,
 }: Props): JSX.Element {
   const container = useRef<HTMLDivElement | null>(null);
@@ -306,6 +368,10 @@ export function MapView({
   );
   const linkAnimFrame = useRef<number | null>(null);
   const deviceMarkers = useRef<L.LayerGroup | null>(null);
+  const gatewayMarkers = useRef<L.LayerGroup | null>(null);
+  const gatewayLines = useRef<L.LayerGroup | null>(null);
+  const publicGatewayLayer = useRef<L.LayerGroup | null>(null);
+  const [publicGateways, setPublicGateways] = useState<PublicGateway[]>([]);
   const movementMarkers = useRef<L.LayerGroup | null>(null);
   const byTag = useRef(new Map<string, L.CircleMarker>());
   const byDevice = useRef(new Map<string, L.Marker>());
@@ -411,6 +477,9 @@ export function MapView({
     bases.current = layers;
     markers.current = L.layerGroup().addTo(instance);
     deviceMarkers.current = L.layerGroup();
+    gatewayMarkers.current = L.layerGroup();
+    gatewayLines.current = L.layerGroup().addTo(instance);
+    publicGatewayLayer.current = L.layerGroup();
     movementMarkers.current = L.layerGroup();
     geofenceLayer.current = L.layerGroup();
     linkRenderer.current = L.svg({ padding: 0.5 });
@@ -742,14 +811,43 @@ export function MapView({
   // sitting on top of it.
   useEffect(() => {
     const instance = map.current;
-    const group = deviceMarkers.current;
-    if (!instance || !group) return;
-    if (mode === 'global' && !heatmapView) {
-      if (!instance.hasLayer(group)) group.addTo(instance);
-    } else if (instance.hasLayer(group)) {
-      instance.removeLayer(group);
+    if (!instance) return;
+    // Gateways follow the readers: landmarks in the plain global view only.
+    for (const group of [deviceMarkers.current, gatewayMarkers.current, publicGatewayLayer.current]) {
+      if (!group) continue;
+      if (mode === 'global' && !heatmapView) {
+        if (!instance.hasLayer(group)) group.addTo(instance);
+      } else if (instance.hasLayer(group)) {
+        instance.removeLayer(group);
+      }
     }
   }, [mode, heatmapView]);
+
+  useEffect(() => {
+    const group = gatewayMarkers.current;
+    if (!group) return;
+    group.clearLayers();
+    for (const gw of gateways) {
+      if (gw.lat === null || gw.lon === null) continue;
+      const dimmed = highlightFence !== null && !pointInGeofence([gw.lat, gw.lon], highlightFence.coordinates);
+      const marker = L.marker([gw.lat, gw.lon], { icon: gatewayIcon(dimmed), zIndexOffset: 900 });
+      const rssi = gw.bestRssi !== null ? ` · best ${Math.round(gw.bestRssi)} dBm` : '';
+      const title = [gw.name, gw.gatewayId].filter(Boolean).join(' · ');
+      const heard =
+        gw.lastSeenAt === null
+          ? 'nothing heard this week'
+          : `${gw.uplinkCount} uplink${gw.uplinkCount === 1 ? '' : 's'} from ${gw.tagCount} tag${gw.tagCount === 1 ? '' : 's'}${rssi}<br>last heard ${agoLabel(gw.lastSeenAt)}`;
+      marker.bindTooltip(
+        `LoRaWAN gateway ${escapeHtml(title)}${gw.manualId ? ' (placed by hand)' : ''}<br>${heard}`,
+        { direction: 'top', offset: [0, -12] },
+      );
+      marker.on('click', (e: L.LeafletMouseEvent) => {
+        layerClick.current = e.originalEvent;
+        if (measuringIdRef.current) finishMeasurement(marker.getLatLng());
+      });
+      marker.addTo(group);
+    }
+  }, [gateways, highlightFence, finishMeasurement]);
 
   useEffect(() => {
     const group = deviceMarkers.current;
@@ -782,6 +880,90 @@ export function MapView({
       byDevice.current.set(device.imei, marker);
     }
   }, [devices, onSelectDevice, finishMeasurement, highlightFence]);
+
+  // Public gateways for the area in view: re-asked a moment after the map
+  // settles (the server snaps and caches the area, so small pans are free),
+  // and dropped when zoomed out past the search's reach. A late answer for an
+  // area already left is ignored.
+  useEffect(() => {
+    const instance = map.current;
+    if (!instance || !showPublicGateways || mode !== 'global') {
+      setPublicGateways([]);
+      return;
+    }
+    let seq = 0;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    const load = (): void => {
+      const bounds = instance.getBounds();
+      const center = bounds.getCenter();
+      const radius = center.distanceTo(bounds.getNorthEast());
+      const mine = ++seq;
+      if (radius > PUBLIC_GATEWAY_RADIUS_LIMIT_M) {
+        setPublicGateways([]);
+        return;
+      }
+      api
+        .fetchPublicGateways(orgId, center.lat, center.lng, radius)
+        .then((res) => mine === seq && setPublicGateways(res.gateways))
+        .catch(() => mine === seq && setPublicGateways([]));
+    };
+    const schedule = (): void => {
+      if (timer) clearTimeout(timer);
+      timer = setTimeout(load, 500);
+    };
+    load();
+    instance.on('moveend', schedule);
+    return () => {
+      seq++;
+      if (timer) clearTimeout(timer);
+      instance.off('moveend', schedule);
+    };
+  }, [showPublicGateways, mode, orgId]);
+
+  useEffect(() => {
+    const group = publicGatewayLayer.current;
+    if (!group) return;
+    group.clearLayers();
+    // One that already heard our tags, or was placed by hand, is drawn as ours.
+    const ours = new Set(gateways.map((g) => g.gatewayId).filter((id): id is string => id !== null));
+    const oursEui = new Set(gateways.map((g) => g.eui).filter((e): e is string => e !== null));
+    for (const gw of publicGateways) {
+      if (ours.has(gw.id) || (gw.eui && oursEui.has(gw.eui))) continue;
+      const network = gw.tenantId === 'ttn' ? 'The Things Network' : (gw.tenantId ?? 'unknown network');
+      const placement = gw.antennaPlacement ? ` · ${gw.antennaPlacement.toLowerCase()} antenna` : '';
+      L.marker([gw.lat, gw.lon], { icon: publicGatewayIcon(), zIndexOffset: 800, keyboard: false })
+        .bindTooltip(
+          `Public LoRaWAN gateway ${escapeHtml(gw.id)}<br>${escapeHtml(network)}${placement}<br>has not heard this organisation's tags`,
+          { direction: 'top', offset: [0, -8] },
+        )
+        .addTo(group);
+    }
+  }, [publicGateways, gateways]);
+
+  // The selected tag's newest LoRaWAN uplink: a dashed line to each gateway
+  // that heard it, labelled with how well. Declared after the tag markers so
+  // the tag's own marker is already in place to start from.
+  useEffect(() => {
+    const group = gatewayLines.current;
+    if (!group) return;
+    group.clearLayers();
+    const tag = selectedTagId ? byTag.current.get(selectedTagId) : null;
+    if (!tag) return;
+    for (const r of selectedTagGateways) {
+      if (r.lat === null || r.lon === null) continue;
+      const line = L.polyline([tag.getLatLng(), [r.lat, r.lon]], {
+        color: GATEWAY_COLOR,
+        weight: 2,
+        dashArray: '6 6',
+        renderer: linkRenderer.current ?? undefined,
+      });
+      const quality = [r.rssi !== null ? `${Math.round(r.rssi)} dBm` : null, r.snr !== null ? `SNR ${r.snr}` : null]
+        .filter(Boolean)
+        .join(' · ');
+      line.bindTooltip(`${escapeHtml(r.name ?? r.gatewayId)}${quality ? ` · ${quality}` : ''}`, { sticky: true });
+      line.addTo(group);
+    }
+  }, [selectedTagId, selectedTagGateways, snapshots]);
 
   // Same as picking a tag from the sidebar: a style change only, and a pan to
   // wherever that reader's marker actually sits.
@@ -1083,6 +1265,16 @@ export function MapView({
       {ctxMenu && (
         <div className="ruler-menu" style={{ left: ctxMenu.x, top: ctxMenu.y }}>
           <button onClick={() => startMeasurement(ctxMenu.latlng)}>Measure distance</button>
+          {onAddGateway && (
+            <button
+              onClick={() => {
+                onAddGateway(ctxMenu.latlng.lat, ctxMenu.latlng.lng);
+                setCtxMenu(null);
+              }}
+            >
+              Add gateway here
+            </button>
+          )}
         </div>
       )}
 

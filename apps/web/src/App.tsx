@@ -6,7 +6,9 @@ import {
   snapshotsAt,
   type DeviceRow,
   type DiscoveryWindow,
+  type GatewayReception,
   type GeofenceRegion,
+  type LoRaWanGateway,
   type LinkReading,
   type OrgTagRow,
   type OrganisationRow,
@@ -29,6 +31,8 @@ import { LoginScreen } from './components/LoginScreen.js';
 import { MapLegend } from './components/MapLegend.js';
 import { MapView, type MarkerColorMode } from './components/MapView.js';
 import { OrgRequestPanel } from './components/OrgRequestPanel.js';
+import { ModeMismatchPanel } from './components/ModeMismatchPanel.js';
+import { GatewayModal } from './components/GatewayModal.js';
 import { TagCard } from './components/TagCard.js';
 import { TagList } from './components/TagList.js';
 import { ViewPanel, type MainView } from './components/ViewPanel.js';
@@ -99,6 +103,8 @@ function AuthedApp({ auth }: { auth: ReturnType<typeof useAuth> }): JSX.Element 
   // preferences load/save effects below.
   const [geofencesView, setGeofencesView] = useState(false);
   const [geofences, setGeofences] = useState<GeofenceRegion[]>([]);
+  // Bumped by every admin change, so panels reading admin-set state re-read it.
+  const [adminNonce, setAdminNonce] = useState(0);
   const [heatmapHours, setHeatmapHours] = useState(72);
   const [colorMode, setColorMode] = useState<MarkerColorMode>('discovery');
   const [discoveryWindow, setDiscoveryWindow] = useState<DiscoveryWindow>('6');
@@ -300,6 +306,56 @@ function AuthedApp({ auth }: { auth: ReturnType<typeof useAuth> }): JSX.Element 
   }, [canSeeData, orgId, live.geofenceNonce]);
 
   useEffect(loadGeofences, [loadGeofences]);
+
+  // LoRaWAN gateways that heard this organisation's tags: empty for a mesh-only
+  // one. Re-read with the data, since each uplink can bring a new gateway.
+  const [gateways, setGateways] = useState<LoRaWanGateway[]>([]);
+  useEffect(() => {
+    if (!canSeeData) {
+      setGateways([]);
+      return;
+    }
+    api.fetchGateways(orgId).then((res) => setGateways(res.gateways)).catch(() => setGateways([]));
+  }, [canSeeData, orgId, live.dataNonce, adminNonce]);
+
+  // Whether this is a LoRaWAN organisation, whose map also shows the public
+  // gateways in view.
+  const [publicGatewaysOn, setPublicGatewaysOn] = useState(false);
+  useEffect(() => {
+    if (!canSeeData) {
+      setPublicGatewaysOn(false);
+      return;
+    }
+    let cancelled = false;
+    api
+      .fetchDiscoveryMode(orgId)
+      .then((res) => !cancelled && setPublicGatewaysOn(res.publicGateways))
+      .catch(() => !cancelled && setPublicGatewaysOn(false));
+    return () => {
+      cancelled = true;
+    };
+  }, [canSeeData, orgId, adminNonce]);
+
+  // A right-click "Add gateway here", waiting on its name.
+  const [gatewayDraftAt, setGatewayDraftAt] = useState<{ lat: number; lon: number } | null>(null);
+
+  // The gateways that heard the selected tag's newest uplink — skipped
+  // entirely while the organisation has no gateways at all.
+  const [tagGateways, setTagGateways] = useState<GatewayReception[]>([]);
+  useEffect(() => {
+    if (!canSeeData || !selectedTagId || gateways.length === 0) {
+      setTagGateways([]);
+      return;
+    }
+    let cancelled = false;
+    api
+      .fetchTagGateways(orgId, selectedTagId)
+      .then((res) => !cancelled && setTagGateways(res.receptions))
+      .catch(() => !cancelled && setTagGateways([]));
+    return () => {
+      cancelled = true;
+    };
+  }, [canSeeData, orgId, selectedTagId, gateways.length, live.dataNonce]);
 
   // The main tag-list toggle, the marker-colour legend, and the last org
   // looked at are this user's own preferences, not this session's — loaded
@@ -648,6 +704,7 @@ function AuthedApp({ auth }: { auth: ReturnType<typeof useAuth> }): JSX.Element 
           </div>
 
           {!canSeeData && !isAdmin && <OrgRequestPanel />}
+          {canSeeData && <ModeMismatchPanel orgId={orgId} liveNonce={live.dataNonce + adminNonce} />}
           <DeviceList
             devices={devices}
             selectedDeviceImei={selectedDeviceImei}
@@ -685,6 +742,10 @@ function AuthedApp({ auth }: { auth: ReturnType<typeof useAuth> }): JSX.Element 
         geofenceStats={geofenceInfo}
         highlightRegionId={activeHighlight}
         onHighlightChange={setHighlightRegionId}
+        gateways={gateways}
+        selectedTagGateways={tagGateways}
+        onAddGateway={isAdmin && orgId ? (lat, lon) => setGatewayDraftAt({ lat, lon }) : undefined}
+        showPublicGateways={publicGatewaysOn}
         colorMode={colorMode}
         gpsWindow={discoveryWindow}
         historyAt={historyAt}
@@ -725,6 +786,7 @@ function AuthedApp({ auth }: { auth: ReturnType<typeof useAuth> }): JSX.Element 
               devices={devices}
               now={now}
               onClose={() => setSelectedTagId(null)}
+              gateways={tagGateways}
               onShowTrend={(tagId) => {
                 setTrendTags(new Set([tagId]));
                 setTrendExpanded(true);
@@ -746,7 +808,27 @@ function AuthedApp({ auth }: { auth: ReturnType<typeof useAuth> }): JSX.Element 
       />
 
       {showAdmin && auth.user && (
-        <AdminPanel currentUserId={auth.user.id} onClose={() => setShowAdmin(false)} onDataChanged={refresh} />
+        <AdminPanel
+          currentUserId={auth.user.id}
+          onClose={() => setShowAdmin(false)}
+          onDataChanged={() => {
+            refresh();
+            setAdminNonce((n) => n + 1);
+          }}
+        />
+      )}
+
+      {gatewayDraftAt && orgId && (
+        <GatewayModal
+          orgName={availableOrgs.find((o) => o.id === orgId)?.name ?? 'this organisation'}
+          lat={gatewayDraftAt.lat}
+          lon={gatewayDraftAt.lon}
+          onClose={() => setGatewayDraftAt(null)}
+          onSave={async (draft) => {
+            await api.createManualGateway({ orgId, ...draft });
+            setAdminNonce((n) => n + 1);
+          }}
+        />
       )}
 
       {rawDiscoveryAt !== null && (

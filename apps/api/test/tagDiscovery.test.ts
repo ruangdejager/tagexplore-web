@@ -335,6 +335,23 @@ describe('storeTagDiscovery', () => {
     return result.campaign;
   }
 
+  it('refuses a campaign in the mode its organisation does not run, and lists it', () => {
+    store.setOrgDiscoveryMode(ORG, 'basic');
+    const result = storeTagDiscovery(store, config, IMEI, decoded(ADVANCED_TWO_RECORDS), NOW_MS, 65);
+
+    expect(result.outcome).toBe('mode-mismatch');
+    expect(store.listReadingsWindow(ORG, 0, Number.MAX_SAFE_INTEGER)).toHaveLength(0);
+    expect(store.listModeMismatches(ORG)).toEqual([
+      expect.objectContaining({ deviceImei: IMEI, mode: 'advanced', source: 'cbor', rejectedCount: 1, readingCount: 2 }),
+    ]);
+  });
+
+  it('stores a campaign in the organisation’s own mode', () => {
+    store.setOrgDiscoveryMode(ORG, 'advanced');
+    expect(storeTagDiscovery(store, config, IMEI, decoded(ADVANCED_TWO_RECORDS), NOW_MS, 65).outcome).toBe('stored');
+    expect(store.listModeMismatches(ORG)).toEqual([]);
+  });
+
   it('writes readings and a round for a known device', () => {
     const result = storeTagDiscovery(store, config, IMEI, decoded(ADVANCED_TWO_RECORDS), NOW_MS, 65);
     expect(result.outcome).toBe('stored');

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
-import type { AuthUser } from '@tagexplore/core';
+import type { AuthUser, DiscoveryMode, ModeMismatchRow } from '@tagexplore/core';
 import * as api from '../api.js';
 import { disablePush, enablePush, pushSupport, readPushState, type PushState } from '../push.js';
 import type { GeofenceMode } from './MapTab.js';
@@ -77,12 +77,11 @@ export function SettingsSheet(props: {
         )}
       </section>
 
+      <ModeMismatches orgId={props.orgId} />
+
       <NotificationSettings orgId={props.orgId} orgs={props.orgs} />
 
       <section className="settings-section">
-        <a className="link-row" href="/">
-          Open the full desktop site
-        </a>
         <button className="secondary danger" onClick={props.onLogout}>
           Sign out
         </button>
@@ -217,5 +216,53 @@ export function ShareIcon(): JSX.Element {
       <path d="M12 3v12M7.5 7.5 12 3l4.5 4.5" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" />
       <path d="M8 10.5H6v10h12v-10h-2" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinejoin="round" />
     </svg>
+  );
+}
+
+const MODE_LABEL: Record<DiscoveryMode, string> = { advanced: 'Advanced (mesh)', basic: 'Basic / LoRaWAN' };
+
+/**
+ * Readers and tags allocated to this organisation that report in the other
+ * discovery mode. What they sent was refused, so this is the only place they
+ * show; hidden while there are none.
+ */
+function ModeMismatches({ orgId }: { orgId: string | null }): JSX.Element | null {
+  const [mode, setMode] = useState<DiscoveryMode | null>(null);
+  const [rows, setRows] = useState<ModeMismatchRow[]>([]);
+
+  useEffect(() => {
+    if (!orgId) return;
+    let cancelled = false;
+    api
+      .fetchDiscoveryMode(orgId)
+      .then((res) => {
+        if (cancelled) return;
+        setMode(res.mode);
+        setRows(res.mismatches);
+      })
+      .catch(() => !cancelled && setRows([]));
+    return () => {
+      cancelled = true;
+    };
+  }, [orgId]);
+
+  if (!mode || rows.length === 0) return null;
+
+  return (
+    <section className="settings-section mode-mismatch">
+      <h2>Not in {MODE_LABEL[mode]} mode</h2>
+      <p className="mode-mismatch-note">These reported in the other discovery mode. Their data was refused and is not on the map.</p>
+      <ul className="mode-mismatch-list">
+        {rows.map((r) => (
+          <li key={`${r.deviceImei}|${r.sender}|${r.mode}`}>
+            <b>{r.sender || r.deviceLabel || r.deviceImei}</b>
+            {r.sender && <span> via {r.deviceLabel || r.deviceImei}</span>}
+            <div className="mode-mismatch-meta">
+              {MODE_LABEL[r.mode]} · {r.rejectedCount}× refused · last {new Date(r.lastSeenAt).toLocaleString('en-ZA', { timeZone: 'Africa/Johannesburg', hour12: false })}
+            </div>
+          </li>
+        ))}
+      </ul>
+    </section>
   );
 }

@@ -7,6 +7,7 @@ import {
   positionAge,
   shortDeviceId,
   type DeviceRow,
+  type GatewayReception,
   type TagSnapshot,
 } from '@tagexplore/core';
 import { MapsLinkButton } from './MapsLinkButton.js';
@@ -17,6 +18,8 @@ interface Props {
   now: number;
   onClose: () => void;
   onShowTrend: (tagId: string) => void;
+  /** Gateways that heard the tag's newest LoRaWAN uplink; empty for a mesh-only tag. */
+  gateways?: GatewayReception[];
 }
 
 const MOVEMENT: Record<number, string> = { 0: 'moving', 1: 'still' };
@@ -27,7 +30,7 @@ function timestamp(ms: number): string {
   return new Date(ms).toLocaleString('en-ZA', { timeZone: 'Africa/Johannesburg', hour12: false });
 }
 
-export function TagCard({ tag, devices, now, onClose, onShowTrend }: Props): JSX.Element {
+export function TagCard({ tag, devices, now, onClose, onShowTrend, gateways = [] }: Props): JSX.Element {
   const device = devices.find((d) => d.imei === tag.sourceDeviceImei);
   const level = batteryLevel(tag.batteryMv);
   const age = positionAge(tag.fixAt, now);
@@ -99,6 +102,21 @@ export function TagCard({ tag, devices, now, onClose, onShowTrend }: Props): JSX
 
         <dt>Heard by</dt>
         <dd>{device?.label || shortDeviceId(tag.sourceDeviceImei)}</dd>
+
+        {gateways.length > 0 && (
+          <>
+            <dt>Gateways</dt>
+            <dd>
+              {gateways.map((g) => (
+                <div key={g.gatewayId} title={g.lat === null ? 'This gateway does not publish its location' : undefined}>
+                  {g.name ?? g.gatewayId}
+                  {g.rssi !== null && ` · ${Math.round(g.rssi)} dBm`}
+                  {g.lat === null && ' · location private'}
+                </div>
+              ))}
+            </dd>
+          </>
+        )}
 
         <dt>Rounds</dt>
         <dd>{tag.readingCount} in window</dd>

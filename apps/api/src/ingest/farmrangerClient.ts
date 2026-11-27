@@ -110,9 +110,11 @@ function extractPosition(event: Record<string, unknown>): DevicePosition | null 
  * or at least a triangle of points isn't a boundary we can draw, so it's
  * dropped rather than stored malformed.
  */
-function extractGeofences(event: Record<string, unknown>): GeofenceRegion[] {
+function extractGeofences(event: Record<string, unknown>): GeofenceRegion[] | null {
   const regions = event['regions'];
-  if (!Array.isArray(regions)) return [];
+  // No regions field at all says nothing about the reader's geofences, unlike
+  // an empty list, which says it has none.
+  if (!Array.isArray(regions)) return null;
 
   const out: GeofenceRegion[] = [];
   for (const raw of regions) {
@@ -147,13 +149,14 @@ function extractGeofences(event: Record<string, unknown>): GeofenceRegion[] {
 
 export interface DeviceEventData {
   position: DevicePosition | null;
-  geofences: GeofenceRegion[];
+  /** Every region the reader reports, or null when the event carries no region list. */
+  geofences: GeofenceRegion[] | null;
 }
 
 /** One fetch, two things read off it — the reader's own GPS fix and every
  *  geofence it currently reports, neither of which appear in the discovery logs. */
 export async function fetchDeviceEventData(config: Config, imei: string): Promise<DeviceEventData> {
-  if (!config.settingsApiBase || !config.settingsApiToken) return { position: null, geofences: [] };
+  if (!config.settingsApiBase || !config.settingsApiToken) return { position: null, geofences: null };
 
   const res = await fetch(buildEventsUrl(config, imei), {
     headers: { authorization: `Bearer ${config.settingsApiToken}` },
@@ -162,7 +165,7 @@ export async function fetchDeviceEventData(config: Config, imei: string): Promis
     throw new Error(`Events API returned HTTP ${res.status} for ${imei}.`);
   }
   const event = readLatestEvent((await res.json()) as unknown);
-  if (!event) return { position: null, geofences: [] };
+  if (!event) return { position: null, geofences: null };
 
   return { position: extractPosition(event), geofences: extractGeofences(event) };
 }

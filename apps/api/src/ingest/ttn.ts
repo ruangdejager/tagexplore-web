@@ -29,8 +29,9 @@
  */
 
 import { formatTagId, type TagReading } from '@tagexplore/core';
-import type { ReadingInput, Store } from '../db/index.js';
+import type { ReadingInput, Store, TtnGatewayInput } from '../db/index.js';
 import type { LiveBus } from '../events/bus.js';
+import { admitDiscovery } from './discoveryMode.js';
 
 export const TTN_REPORT_FPORT = 1;
 const LEN_BASE = 8;
@@ -155,6 +156,8 @@ export interface TtnUplink {
   /** Strongest `rx_metadata[].rssi`, or null when no gateway reported one. */
   bestRssi: number | null;
   gatewayCount: number;
+  /** Each gateway that heard it, with its location when it publishes one. */
+  gateways: TtnGatewayInput[];
 }
 
 export type WebhookParseResult =
@@ -184,6 +187,49 @@ export function parseTtsTime(value: unknown): number | null {
   if (typeof value !== 'string') return null;
   const ms = Date.parse(value.replace(/(\.\d{3})\d+/, '$1'));
   return Number.isFinite(ms) ? ms : null;
+}
+
+function num(value: unknown): number | null {
+  return typeof value === 'number' && Number.isFinite(value) ? value : null;
+}
+
+/**
+ * One `rx_metadata` entry as the gateway that heard the uplink. A frame that
+ * came in over Packet Broker names `packetbroker` as its gateway, so the
+ * forwarding network's own gateway id is used instead when it is given.
+ * (0, 0) is a gateway with no location set, not one in the Gulf of Guinea.
+ */
+export function parseRxGateway(entry: unknown): TtnGatewayInput | null {
+  const meta = obj(entry);
+  if (!meta) return null;
+  const ids = obj(meta['gateway_ids']);
+  let gatewayId = str(ids?.['gateway_id']);
+  let eui = str(ids?.['eui']);
+  const pb = obj(meta['packet_broker']);
+  if (gatewayId === 'packetbroker' && pb) {
+    const fwd = str(pb['forwarder_gateway_id']) ?? str(pb['forwarder_gateway_eui']);
+    if (fwd) gatewayId = `packetbroker:${str(pb['forwarder_net_id']) ?? '?'}:${fwd}`;
+    eui = str(pb['forwarder_gateway_eui']) ?? eui;
+  }
+  if (!gatewayId) return null;
+
+  const loc = obj(meta['location']);
+  let lat = num(loc?.['latitude']);
+  let lon = num(loc?.['longitude']);
+  if (lat === null || lon === null || (lat === 0 && lon === 0) || Math.abs(lat) > 90 || Math.abs(lon) > 180) {
+    lat = null;
+    lon = null;
+  }
+  return {
+    gatewayId,
+    eui: eui ? eui.toUpperCase() : null,
+    lat,
+    lon,
+    altitude: lat !== null ? num(loc?.['altitude']) : null,
+    // `rssi` is the channel RSSI; older TTS versions only sent `channel_rssi`.
+    rssi: num(meta['rssi']) ?? num(meta['channel_rssi']),
+    snr: num(meta['snr']),
+  };
 }
 
 function decodeBase64(value: string): Uint8Array | null {
@@ -230,11 +276,13 @@ export function parseTtnWebhook(body: unknown, fallbackNowMs: number): WebhookPa
 
   const rx = Array.isArray(uplink['rx_metadata']) ? (uplink['rx_metadata'] as unknown[]) : [];
   let bestRssi: number | null = null;
+  const gateways: TtnGatewayInput[] = [];
   for (const entry of rx) {
-    const meta = obj(entry);
-    // `rssi` is the channel RSSI; older TTS versions only sent `channel_rssi`.
-    const rssi = meta?.['rssi'] ?? meta?.['channel_rssi'];
-    if (typeof rssi === 'number' && Number.isFinite(rssi) && (bestRssi === null || rssi > bestRssi)) bestRssi = rssi;
+    const gateway = parseRxGateway(entry);
+    if (!gateway) continue;
+    if (gateway.rssi !== null && (bestRssi === null || gateway.rssi > bestRssi)) bestRssi = gateway.rssi;
+    // The same gateway twice (two antennas) is one base station.
+    if (!gateways.some((g) => g.gatewayId === gateway.gatewayId)) gateways.push(gateway);
   }
 
   // The network server's own receive time first: it is when the frame was
@@ -253,6 +301,7 @@ export function parseTtnWebhook(body: unknown, fallbackNowMs: number): WebhookPa
       receivedAt,
       bestRssi,
       gatewayCount: rx.length,
+      gateways,
     },
   };
 }
@@ -265,7 +314,9 @@ export type TtnStoreOutcome =
   /** No mapping for the application id. */
   | 'unknown-application'
   /** The payload is not a report. */
-  | 'malformed';
+  | 'malformed'
+  /** The application's organisation runs advanced (mesh) discovery, not basic. */
+  | 'mode-mismatch';
 
 export interface TtnStoreResult {
   outcome: TtnStoreOutcome;
@@ -293,6 +344,20 @@ export function storeTtnUplink(store: Store, uplink: TtnUplink, bus?: LiveBus): 
   // the reading itself is fine — with 0, which no real link reports.
   const tag = reportToTagReading(decoded.report, Math.round(uplink.bestRssi ?? 0));
   if (!tag) return { outcome: 'malformed', error: 'deviceId is not a usable tag id.' };
+
+  // A LoRaWAN report is basic-mode by construction: the tag's own battery and
+  // fix, with no mesh behind it.
+  const admitted = admitDiscovery(store, {
+    orgId: app.orgId,
+    deviceImei: app.deviceImei,
+    mode: 'basic',
+    source: 'ttn',
+    sender: tag.id,
+    detail: `${uplink.deviceId} · ${uplink.devEui}`,
+    readingCount: 1,
+    at: uplink.receivedAt,
+  });
+  if (!admitted) return { outcome: 'mode-mismatch', tagId: tag.id, orgId: app.orgId };
 
   const bracketAt = slotFor(uplink.receivedAt);
   const reading: ReadingInput = {
@@ -322,6 +387,7 @@ export function storeTtnUplink(store: Store, uplink: TtnUplink, bus?: LiveBus): 
     gatewayCount: uplink.gatewayCount,
     payloadHex: Buffer.from(uplink.payload).toString('hex').toUpperCase(),
     reading,
+    gateways: uplink.gateways,
   });
 
   if (result.duplicate) return { outcome: 'duplicate', tagId: tag.id, bracketAt, orgId: app.orgId };

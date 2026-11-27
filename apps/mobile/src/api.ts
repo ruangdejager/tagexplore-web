@@ -5,7 +5,11 @@ import type {
   DeviceRow,
   DiscoveryCountPoint,
   DiscoveryDetail,
+  DiscoveryMode,
   GeofenceRegion,
+  LoRaWanGateway,
+  ModeMismatchRow,
+  PublicGateway,
   GpsPoint,
   LinkReading,
   OrgTagRow,
@@ -68,6 +72,21 @@ export const fetchDevices = (orgId: string): Promise<{ devices: DeviceRow[] }> =
 export const fetchDevicesAt = (orgId: string, at: number): Promise<{ devices: DeviceRow[] }> =>
   request(`/api/devices?${q(orgId, { at })}`);
 export const fetchGeofences = (orgId: string): Promise<{ geofences: GeofenceRegion[] }> => request(`/api/geofences?${q(orgId)}`);
+/** LoRaWAN gateways that heard this organisation's tags in the last week. */
+export const fetchGateways = (orgId: string): Promise<{ gateways: LoRaWanGateway[] }> => request(`/api/gateways?${q(orgId)}`);
+/** The organisation's discovery mode, and what was refused for being in the other one. */
+export const fetchDiscoveryMode = (
+  orgId: string,
+): Promise<{ mode: DiscoveryMode | null; mismatches: ModeMismatchRow[]; lorawan: boolean; publicGateways: boolean }> =>
+  request(`/api/discovery-mode?${q(orgId)}`);
+/** Public LoRaWAN gateways (Packet Broker) within `radiusM` of a point — the area the map is showing. */
+export const fetchPublicGateways = (
+  orgId: string,
+  lat: number,
+  lon: number,
+  radiusM: number,
+): Promise<{ gateways: PublicGateway[]; truncated: boolean }> =>
+  request(`/api/public-gateways?${q(orgId, { lat: lat.toFixed(5), lon: lon.toFixed(5), radius: Math.round(radiusM) })}`);
 /** Every raw GPS fix in the last `hours`, for the heatmap. */
 export const fetchPositions = (orgId: string, hours: number): Promise<{ points: GpsPoint[] }> =>
   request(`/api/positions?${q(orgId, { hours })}`);
