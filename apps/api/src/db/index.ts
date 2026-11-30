@@ -55,6 +55,45 @@ const { DatabaseSync } = createRequire(import.meta.url)('node:sqlite') as {
   DatabaseSync: typeof DatabaseSyncType;
 };
 
+/**
+ * Enough for every fixed query the Store runs, with headroom for the variants
+ * built per request (an IN list sized to the excluded devices, say), which are
+ * what the LRU eviction is there to keep from growing without bound.
+ */
+const STATEMENT_CACHE_SIZE = 500;
+
+/**
+ * Makes `db.prepare` hand back an already-compiled statement for SQL it has
+ * seen before, instead of parsing and planning it again on every call. The
+ * Store prepares inline everywhere, so caching at this one seam covers all of
+ * it without touching each query.
+ *
+ * Reusing a StatementSync is safe here because node:sqlite runs each
+ * `get`/`all`/`run` to completion synchronously and nothing in the Store
+ * changes per-statement settings or holds an `iterate()` open. Calls that pass
+ * options go straight through uncached, since those options belong to that
+ * one statement.
+ */
+function withStatementCache(db: DatabaseSyncType, max: number): DatabaseSyncType {
+  const prepare = db.prepare.bind(db);
+  const cache = new Map<string, ReturnType<DatabaseSyncType['prepare']>>();
+  db.prepare = ((sql: string, ...rest: unknown[]) => {
+    if (rest.length > 0) return (prepare as (...args: unknown[]) => ReturnType<DatabaseSyncType['prepare']>)(sql, ...rest);
+    const hit = cache.get(sql);
+    if (hit) {
+      // Re-insert so Map order tracks recency and the oldest entry is first.
+      cache.delete(sql);
+      cache.set(sql, hit);
+      return hit;
+    }
+    const stmt = prepare(sql);
+    cache.set(sql, stmt);
+    if (cache.size > max) cache.delete(cache.keys().next().value as string);
+    return stmt;
+  }) as DatabaseSyncType['prepare'];
+  return db;
+}
+
 const SCHEMA = `
 CREATE TABLE IF NOT EXISTS organisations (
   id          TEXT PRIMARY KEY,
@@ -295,7 +334,17 @@ CREATE TABLE IF NOT EXISTS readings (
   PRIMARY KEY (bracket_at, device_imei, tag_id)
 );
 
-CREATE INDEX IF NOT EXISTS readings_tag_time ON readings(tag_id, bracket_at);
+-- Per-tag lookups, newest first. device_imei rides along so the org check and
+-- the per-tag round count read the index alone, never the table. It replaces
+-- the older (tag_id, bracket_at) index, a prefix of this one.
+DROP INDEX IF EXISTS readings_tag_time;
+CREATE INDEX IF NOT EXISTS readings_tag_time_device ON readings(tag_id, bracket_at, device_imei);
+-- The two seeks tagSnapshots makes besides the latest reading: a tag's newest
+-- GPS fix, and the newest reading that ends its still streak. Partial, so a
+-- tag that rarely gets a fix is found without walking past every reading
+-- that had none.
+CREATE INDEX IF NOT EXISTS readings_tag_gps ON readings(tag_id, bracket_at, device_imei) WHERE has_gps = 1;
+CREATE INDEX IF NOT EXISTS readings_tag_not_still ON readings(tag_id, bracket_at, device_imei) WHERE movement_state IS NOT 1;
 CREATE INDEX IF NOT EXISTS readings_device_time ON readings(device_imei, bracket_at);
 CREATE INDEX IF NOT EXISTS readings_gps ON readings(has_gps, bracket_at);
 
@@ -1036,11 +1085,20 @@ export class Store {
 
   constructor(dbPath: string, foundingAdminUsername: string) {
     mkdirSync(dirname(dbPath), { recursive: true });
-    this.db = new DatabaseSync(dbPath);
+    this.db = withStatementCache(new DatabaseSync(dbPath), STATEMENT_CACHE_SIZE);
     // WAL lets reads continue during a write, which matters because an ingest
     // run writes thousands of rows while people are panning the map.
     this.db.exec('PRAGMA journal_mode = WAL;');
     this.db.exec('PRAGMA foreign_keys = ON;');
+    // Under WAL, NORMAL only fsyncs at checkpoints: a power cut can lose the
+    // last few commits but never corrupts the file, and every write stops
+    // paying a full fsync. The rest trade a little memory for fewer disk reads
+    // on the year-long snapshot scans; mmap is a ceiling, not an allocation.
+    this.db.exec('PRAGMA synchronous = NORMAL;');
+    this.db.exec('PRAGMA busy_timeout = 5000;');
+    this.db.exec('PRAGMA cache_size = -65536;'); // 64 MiB
+    this.db.exec('PRAGMA mmap_size = 268435456;'); // 256 MiB
+    this.db.exec('PRAGMA temp_store = MEMORY;');
     this.db.exec(SCHEMA);
     migrateLegacyUserRole(this.db);
     migrateUserOrgs(this.db);
@@ -3298,49 +3356,50 @@ export class Store {
    */
   tagSnapshots({ orgId, from, to }: ReadingWindow, excludeDeviceImeis?: string[]): TagSnapshot[] {
     const filter = excludeDeviceFilterClause(excludeDeviceImeis, 'r');
+    const scope = `r.bracket_at BETWEEN :from AND :to
+                   AND r.device_imei IN (SELECT imei FROM devices WHERE org_id = :org)${filter.sql}`;
     const rows = this.db
       .prepare(
-        `WITH scoped AS (
-           SELECT r.* FROM readings r
-             JOIN devices d ON d.imei = r.device_imei
-            WHERE d.org_id = :org AND r.bracket_at BETWEEN :from AND :to
-              AND EXISTS (SELECT 1 FROM org_tags t WHERE t.org_id = :org AND t.tag_id = r.tag_id)
-              ${filter.sql}
-         ),
-         latest AS (
-           SELECT * FROM (SELECT *, ROW_NUMBER() OVER (PARTITION BY tag_id ORDER BY bracket_at DESC) rn FROM scoped)
-            WHERE rn = 1
-         ),
-         latest_gps AS (
-           SELECT * FROM (
-             SELECT *, ROW_NUMBER() OVER (PARTITION BY tag_id ORDER BY bracket_at DESC) rn
-               FROM scoped WHERE has_gps = 1
-           ) WHERE rn = 1
-         ),
-         counts AS (SELECT tag_id, COUNT(DISTINCT bracket_at) AS n FROM scoped GROUP BY tag_id),
-         -- The current still streak: every still reading after the tag's last
-         -- reading that wasn't still (moving, or no movement state at all).
-         last_not_still AS (
-           SELECT tag_id, MAX(bracket_at) AS at FROM scoped WHERE movement_state IS NOT 1 GROUP BY tag_id
-         ),
-         still_since AS (
-           SELECT s.tag_id, MIN(s.bracket_at) AS since
-             FROM scoped s LEFT JOIN last_not_still m ON m.tag_id = s.tag_id
-            WHERE s.movement_state = 1 AND (m.at IS NULL OR s.bracket_at > m.at)
-            GROUP BY s.tag_id
+        // Driven from the whitelist, one handful of index seeks per tag,
+        // rather than gathering every reading in the window and ranking them:
+        // the window is a year, so that grew with the org's whole history
+        // while this grows only with its tag count. Every subquery scopes
+        // `r` the same way — in the window, read by one of the org's devices,
+        // minus any switched off — so they all agree on what "the tag's
+        // readings" are. Only the round count still walks the window, and it
+        // does so in the (tag, time, device) index without touching the table.
+        `WITH picks AS (
+           SELECT t.tag_id, t.label,
+                  (SELECT r.rowid FROM readings r
+                    WHERE r.tag_id = t.tag_id AND ${scope}
+                    ORDER BY r.bracket_at DESC, r.device_imei DESC LIMIT 1) AS latest_id,
+                  (SELECT r.rowid FROM readings r
+                    WHERE r.tag_id = t.tag_id AND r.has_gps = 1 AND ${scope}
+                    ORDER BY r.bracket_at DESC, r.device_imei DESC LIMIT 1) AS gps_id,
+                  -- Where the current still streak starts from: the tag's
+                  -- last reading that wasn't still (moving, or no state at all).
+                  (SELECT MAX(r.bracket_at) FROM readings r
+                    WHERE r.tag_id = t.tag_id AND r.movement_state IS NOT 1 AND ${scope}) AS not_still_at,
+                  (SELECT COUNT(DISTINCT r.bracket_at) FROM readings r
+                    WHERE r.tag_id = t.tag_id AND ${scope}) AS reading_count
+             FROM org_tags t
+            WHERE t.org_id = :org
          )
-         SELECT l.tag_id, ot.label, l.bracket_at AS last_seen_at, l.battery_mv, l.rssi, l.hops,
+         SELECT p.tag_id, p.label, l.bracket_at AS last_seen_at, l.battery_mv, l.rssi, l.hops,
                 l.wave_count, l.movement_state, l.fw_patch, l.link_id, l.device_imei AS source_device_imei,
-                g.lat, g.lon, g.bracket_at AS fix_at, g.gps_age_s, c.n AS reading_count,
-                -- Two readers disagreeing in the latest round can leave no
-                -- streak to measure; the latest reading itself is the start then.
-                CASE WHEN l.movement_state = 1 THEN COALESCE(ss.since, l.bracket_at) END AS still_since
-           FROM latest l
-           LEFT JOIN latest_gps g ON g.tag_id = l.tag_id
-           LEFT JOIN counts c ON c.tag_id = l.tag_id
-           LEFT JOIN still_since ss ON ss.tag_id = l.tag_id
-           LEFT JOIN org_tags ot ON ot.org_id = :org AND ot.tag_id = l.tag_id
-          ORDER BY l.bracket_at DESC, l.tag_id ASC`,
+                g.lat, g.lon, g.bracket_at AS fix_at, g.gps_age_s, p.reading_count,
+                -- The first still reading after that. Two readers disagreeing
+                -- in the latest round can leave no streak to measure; the
+                -- latest reading itself is the start then.
+                CASE WHEN l.movement_state = 1 THEN COALESCE(
+                  (SELECT MIN(r.bracket_at) FROM readings r
+                    WHERE r.tag_id = p.tag_id AND r.movement_state = 1 AND ${scope}
+                      AND r.bracket_at > COALESCE(p.not_still_at, :from - 1)),
+                  l.bracket_at) END AS still_since
+           FROM picks p
+           JOIN readings l ON l.rowid = p.latest_id
+           LEFT JOIN readings g ON g.rowid = p.gps_id
+          ORDER BY l.bracket_at DESC, p.tag_id ASC`,
       )
       .all({ org: orgId, from, to, ...filter.params }) as Array<{
       tag_id: string;
@@ -3896,5 +3955,8 @@ export class Store {
   prune(): void {
     this.db.prepare('DELETE FROM sessions WHERE expires_at < ?').run(Date.now());
     this.db.prepare('DELETE FROM ingest_runs WHERE started_at < ?').run(Date.now() - 14 * 86_400_000);
+    // Refreshes the planner's statistics where they have drifted as tables
+    // grew; cheap when nothing has changed, which is most hours.
+    this.db.exec('PRAGMA optimize;');
   }
 }

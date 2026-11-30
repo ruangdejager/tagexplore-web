@@ -170,6 +170,12 @@ export interface Config {
   vapidSubject: string;
   /** How often alerts are re-checked with no new data arriving — what catches "not seen in 8h". */
   alertCheckMinutes: number;
+  /**
+   * A request taking longer than this is logged as SLOW with its org. The
+   * Store is synchronous, so one slow query holds up every other request,
+   * and this is how to find which one. 0 turns it off.
+   */
+  slowRequestMs: number;
 }
 
 export function loadConfig(): Config {
@@ -232,6 +238,8 @@ export function loadConfig(): Config {
     vapidPrivateKey: process.env['VAPID_PRIVATE_KEY'] ?? '',
     vapidSubject: process.env['VAPID_SUBJECT'] || defaultVapidSubject(process.env['PUBLIC_BASE_URL']),
     alertCheckMinutes: num(process.env['ALERT_CHECK_MINUTES'], 10),
+    // Not `num`, which treats 0 as unset: here 0 is how it is switched off.
+    slowRequestMs: process.env['SLOW_REQUEST_MS']?.trim() === '0' ? 0 : num(process.env['SLOW_REQUEST_MS'], 200),
   };
 }
 

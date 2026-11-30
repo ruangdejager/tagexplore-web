@@ -40,6 +40,20 @@ const notifier = createAlertNotifier({ store, config, bus, keys: resolveVapidKey
 const app = new Hono();
 
 app.use('*', logger());
+// Every Store call blocks the one event loop, so a single slow query stalls
+// everyone. This names the request (and org) behind it. A live-events stream
+// is open by design for minutes, so it is never "slow".
+if (config.slowRequestMs > 0) {
+  app.use('*', async (c, next) => {
+    const started = performance.now();
+    await next();
+    const ms = Math.round(performance.now() - started);
+    if (ms < config.slowRequestMs) return;
+    if (c.res.headers.get('Content-Type')?.startsWith('text/event-stream')) return;
+    const orgId = (c.get as (key: string) => unknown)('orgId') ?? '-';
+    console.warn(`SLOW ${ms}ms ${c.req.method} ${c.req.path}${new URL(c.req.url).search} ${c.res.status} org=${orgId}`);
+  });
+}
 // A snapshot response carries every whitelisted tag's latest reading, and a
 // battery response a few hundred points per series — repetitive JSON that
 // compresses to a fraction of its size, which matters on a phone in the field.
