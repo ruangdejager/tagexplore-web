@@ -170,7 +170,7 @@ export function App(): JSX.Element {
         <OrgPicker orgs={orgs} orgId={orgId} onPick={setOrgId} />
         <span className={`live-dot ${data.live ? 'on' : ''}`} role="img" aria-label={data.live ? 'Live' : 'Not live'} />
         <button className="icon-button" onClick={() => setSettingsOpen(true)} aria-label="Settings">
-          <svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true">
+          <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true">
             <circle cx="12" cy="8" r="3.5" fill="none" stroke="currentColor" strokeWidth="1.8" />
             <path d="M5 20c1.2-3.6 4-5.2 7-5.2s5.8 1.6 7 5.2" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" />
           </svg>
@@ -265,7 +265,7 @@ function TabButton(props: {
   return (
     <button className={`tab ${active ? 'active' : ''}`} onClick={() => props.onSelect(props.id)} aria-current={active ? 'page' : undefined}>
       <span className="tab-icon">
-        <svg viewBox="0 0 24 24" width="24" height="24" aria-hidden="true">
+        <svg viewBox="0 0 24 24" width="21" height="21" aria-hidden="true">
           {props.children}
         </svg>
         {props.badge ? <span className="tab-badge">{props.badge > 99 ? '99+' : props.badge}</span> : null}
