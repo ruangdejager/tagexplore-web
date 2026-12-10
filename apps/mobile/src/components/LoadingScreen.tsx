@@ -41,7 +41,7 @@ export function LoadingScreen({ active, label }: { active: boolean; label?: stri
           <circle className="loading-ring-track" cx="60" cy="60" r="54" />
           <circle className="loading-ring-arc" cx="60" cy="60" r="54" />
         </svg>
-        <img className="loading-logo" src="/m/farmranger-logo.svg" alt="" width="84" height="84" />
+        <img className="loading-logo" src="/m/farmranger-logo.svg" alt="" width="60" height="60" />
       </div>
       <p className="loading-label">{label ?? 'Loading…'}</p>
       {slow && (

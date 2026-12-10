@@ -26,7 +26,7 @@ export function OrgPicker(props: {
 
   return (
     <div className="brand" ref={ref}>
-      <img className="brand-logo" src="/m/farmranger-wordmark-notag-white.svg" alt="FarmRanger Tags" width="108" height="28" />
+      <img className="brand-logo" src="/m/farmranger-wordmark-notag-header.svg" alt="FarmRanger Tags" width="108" height="28" />
       <button
         type="button"
         className="org-picker"
