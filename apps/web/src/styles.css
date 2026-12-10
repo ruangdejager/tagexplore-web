@@ -1,27 +1,46 @@
 /*
- * Palette and typography carried over from the reference design: a dark olive
- * ground so satellite imagery stays the brightest thing on screen, condensed
- * display type for chrome, and a mono face for anything that is data.
+ * FarmRanger brand (Brand Guidelines, December 2026), dark: a charcoal and ink
+ * ground with cream type, field-green bands, rust-orange actions. Teko for headlines
+ * and titles, Ubuntu for buttons and small labels, Roboto for body copy and a
+ * mono face for anything that is data. Status colours on the map itself stay
+ * bright: they sit on satellite imagery, not on the chrome.
  */
 @import 'leaflet/dist/leaflet.css';
 
 :root {
-  --bg: #12140f;
-  --panel: #1b1e17;
-  --panel-2: #22261d;
-  --line: #333a2c;
-  --ink: #e8e4d6;
-  --ink-dim: #9aa08c;
+  /* FarmRanger brand, dark: charcoal and ink ground, cream type,
+     field-green bands, rust-orange actions. The *-ink values are the
+     brand colours lifted so they read as text on the dark ground. */
+  --bg: #161616; /* Ink, lifted a little: page ground (assumed) */
+  --panel: #222222; /* cards, panels, sheets (assumed) */
+  --panel-2: #333333; /* Charcoal: alt rows, hover, selected */
+  --line: #3e3e3e; /* rules and borders (assumed) */
+  --ink: #f5f4ef; /* Cream: body text */
+  --ink-strong: #ffffff; /* headlines */
+  --ink-dim: #a8a9ab; /* Muted, lifted to read on dark (assumed) */
+  --accent: #ca5e16; /* Ranger Orange: action fills */
+  --accent-hover: #dd6b1d; /* assumed: orange, one step lighter */
+  --accent-ink: #ec8a4a; /* assumed: orange text on dark */
+  --veld: #1a6040; /* Field Green: bands, selected fills */
+  --veld-lit: #139a68; /* Green: success fills and dots */
+  --veld-ink: #5fcf9c; /* assumed: green text on dark */
+  --alert: #c13615; /* Alarm Red: incident fills and borders */
+  --alert-ink: #ff8a6b; /* assumed: alarm red text on dark */
+  --warn: #e9ae2f; /* Gold: highlights */
+  --warn-ink: #e9ae2f; /* Gold reads as text on dark */
+  --sky: #084263; /* Navy: info fills */
+  --sky-ink: #6fb3dd; /* assumed: navy lifted for text on dark */
 
-  --alert: #c13615;
-  --warn: #e9ae2f;
-  --veld: #1a6040;
-  --veld-lit: #4fbf8b;
-  --sky: #3e9ad8;
+  --overlay: rgba(34, 34, 34, 0.94);
+  --shadow: 0 2px 14px rgba(0, 0, 0, 0.5);
+  --scrim: rgba(0, 0, 0, 0.6);
 
-  --display: 'Barlow Condensed', 'Arial Narrow', sans-serif;
-  --body: 'Barlow', system-ui, sans-serif;
-  --mono: 'IBM Plex Mono', ui-monospace, monospace;
+  --display: 'Teko', 'Arial Narrow', sans-serif;
+  --ui: 'Ubuntu', system-ui, sans-serif;
+  --body: 'Roboto', system-ui, sans-serif;
+  --mono: 'Roboto Mono', ui-monospace, monospace;
+
+  color-scheme: dark;
 }
 
 * {
@@ -55,7 +74,7 @@ select,
 textarea {
   font: inherit;
   color: var(--ink);
-  background: var(--bg);
+  background: var(--panel);
   border: 1px solid var(--line);
   border-radius: 2px;
   padding: 7px 9px;
@@ -65,13 +84,16 @@ input:focus,
 select:focus,
 textarea:focus {
   outline: none;
-  border-color: var(--ink-dim);
+  border-color: var(--veld-lit);
+  box-shadow: 0 0 0 2px rgba(19, 154, 104, 0.25);
 }
 
-/* The native calendar icon renders near-black by default, invisible against
-   this app's dark inputs — inverted to match the input's own text colour. */
+:focus-visible {
+  outline: 2px solid var(--veld-lit);
+  outline-offset: 1px;
+}
+
 input[type='date']::-webkit-calendar-picker-indicator {
-  filter: invert(1);
   cursor: pointer;
 }
 
@@ -104,43 +126,51 @@ header {
   align-items: baseline;
   gap: 18px;
   padding: 12px 18px;
-  border-bottom: 1px solid var(--line);
-  background: var(--panel);
+  background: var(--veld);
+  color: #fff;
 }
 
 .mark {
   display: inline-flex;
   align-items: center;
   align-self: center;
-  gap: 10px;
-  font-family: var(--display);
-  font-weight: 700;
-  font-size: 22px;
-  letter-spacing: 0.14em;
-  text-transform: uppercase;
+  gap: 12px;
   padding: 0;
-  transition: 0.15s;
+  transition: opacity 0.15s;
 }
 .mark-logo {
   flex: none;
   display: block;
+  height: 36px;
+  width: auto;
 }
 .mark:hover {
-  color: var(--warn);
+  opacity: 0.85;
 }
-.mark span {
-  color: var(--alert);
+/* The product name beside the wordmark, set off by a thin rule. */
+.mark-product {
+  font-family: var(--display);
+  font-weight: 500;
+  font-size: 26px;
+  line-height: 1;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  padding: 4px 0 0 12px;
+  border-left: 1px solid rgba(255, 255, 255, 0.4);
 }
 
 .tally {
   font-family: var(--mono);
   font-size: 12px;
-  color: var(--ink-dim);
+  color: rgba(255, 255, 255, 0.78);
   letter-spacing: 0.04em;
 }
 .tally b {
-  color: var(--ink);
+  color: #fff;
   font-weight: 500;
+}
+header .status-error {
+  color: var(--warn);
 }
 
 .header-right {
@@ -151,25 +181,27 @@ header {
 }
 
 .pill {
-  font-family: var(--display);
-  letter-spacing: 0.12em;
+  font-family: var(--ui);
+  font-weight: 500;
+  letter-spacing: 0.06em;
   text-transform: uppercase;
   font-size: 12px;
-  color: var(--ink-dim);
+  color: var(--ink);
+  background: var(--panel);
   border: 1px solid var(--line);
-  padding: 5px 10px;
-  border-radius: 2px;
+  padding: 6px 10px;
+  border-radius: 0;
   transition: 0.15s;
   white-space: nowrap;
 }
 .pill:hover {
-  color: var(--ink);
+  color: var(--ink-strong);
   border-color: var(--ink-dim);
 }
 .pill[data-on='1'] {
-  color: var(--ink);
-  background: var(--panel-2);
-  border-color: var(--veld-lit);
+  color: #fff;
+  background: var(--veld);
+  border-color: var(--veld);
 }
 .pill:disabled {
   color: var(--ink-dim);
@@ -187,18 +219,36 @@ header {
 .pill-recentre {
   font-size: 13px;
   padding: 8px 16px;
-  color: #ffffff;
+  color: #fff;
+  background: var(--sky);
   border: 2px solid var(--sky);
+  box-shadow: var(--shadow);
 }
 .pill-recentre:hover {
-  color: #ffffff;
+  color: #fff;
   border-color: var(--sky);
-  background: rgba(62, 154, 216, 0.18);
+  background: #0a5580;
 }
 
 select.pill {
   background: var(--panel);
   padding: 5px 8px;
+}
+
+/* Pills on the field-green header band: white outline buttons. */
+header .pill {
+  color: #fff;
+  background: transparent;
+  border-color: rgba(255, 255, 255, 0.5);
+}
+header .pill:hover {
+  color: #fff;
+  border-color: #fff;
+  background: rgba(255, 255, 255, 0.1);
+}
+header select.pill option {
+  color: var(--ink);
+  background: var(--panel);
 }
 
 /* --- Sidebar -------------------------------------------------------------- */
@@ -252,16 +302,17 @@ aside {
   flex-direction: column;
   background: var(--panel-2);
   border-right: 1px solid var(--line);
-  box-shadow: 6px 0 16px rgba(0, 0, 0, 0.4);
+  box-shadow: 6px 0 16px rgba(51, 51, 51, 0.15);
   z-index: 50;
 }
 .view-panel-option {
   padding: 10px 12px;
   text-align: left;
-  font-family: var(--display);
+  font-family: var(--ui);
+  font-weight: 500;
   text-transform: uppercase;
   letter-spacing: 0.04em;
-  font-size: 12.5px;
+  font-size: 12px;
   color: var(--ink-dim);
   border-bottom: 1px solid var(--line);
 }
@@ -271,7 +322,7 @@ aside {
 .view-panel-option[data-active='1'] {
   color: var(--ink);
   background: var(--panel);
-  border-left: 2px solid var(--veld-lit);
+  border-left: 3px solid var(--accent);
 }
 
 .filters {
@@ -289,13 +340,14 @@ aside {
 }
 
 .chip {
-  font-family: var(--display);
+  font-family: var(--ui);
+  font-weight: 500;
   text-transform: uppercase;
-  letter-spacing: 0.08em;
-  font-size: 12px;
+  letter-spacing: 0.05em;
+  font-size: 11.5px;
   padding: 6px 8px;
   border: 1px solid var(--line);
-  border-radius: 2px;
+  border-radius: 0;
   color: var(--ink-dim);
   display: flex;
   align-items: center;
@@ -311,7 +363,7 @@ aside {
 .chip[data-on='1'] {
   color: var(--ink);
   background: var(--panel-2);
-  border-color: currentColor;
+  border-color: var(--ink-dim);
 }
 .chip[data-on='0'] .dot {
   opacity: 0.3;
@@ -354,7 +406,7 @@ aside {
   padding: 2px 4px;
 }
 .org-chip button:hover {
-  color: var(--alert);
+  color: var(--alert-ink);
 }
 .org-chip-picker select {
   font-size: 11.5px;
@@ -392,7 +444,7 @@ aside {
   gap: 10px;
   align-items: center;
   padding: 8px 16px 8px 13px;
-  border-bottom: 1px solid rgba(51, 58, 44, 0.5);
+  border-bottom: 1px solid var(--line);
   cursor: pointer;
   width: 100%;
   text-align: left;
@@ -473,9 +525,9 @@ aside {
   margin: 0 16px 4px;
   padding: 8px 10px;
   border: 1px solid var(--warn);
-  border-radius: 2px;
-  background: rgba(233, 174, 47, 0.1);
-  color: var(--warn);
+  border-radius: 0;
+  background: rgba(233, 174, 47, 0.14);
+  color: var(--warn-ink);
   font-family: var(--mono);
   font-size: 11px;
   line-height: 1.5;
@@ -492,14 +544,14 @@ main {
 #map {
   position: absolute;
   inset: 0;
-  background: #0c0e09;
+  background: var(--panel-2);
 }
 .leaflet-container {
-  background: #0c0e09;
+  background: var(--panel-2);
   font-family: var(--body);
 }
 .leaflet-control-attribution {
-  background: rgba(18, 20, 15, 0.8) !important;
+  background: rgba(22, 22, 22, 0.8) !important;
   color: var(--ink-dim) !important;
   font-size: 9px !important;
 }
@@ -522,7 +574,7 @@ main {
   right: 14px;
   top: 14px;
   z-index: 600;
-  background: rgba(27, 30, 23, 0.94);
+  background: var(--overlay);
   border: 1px solid var(--line);
   border-radius: 3px;
   padding: 9px 12px;
@@ -538,7 +590,7 @@ main {
 .ruler-menu {
   position: absolute;
   z-index: 700;
-  background: rgba(27, 30, 23, 0.96);
+  background: var(--overlay);
   border: 1px solid var(--line);
   border-radius: 3px;
   padding: 4px;
@@ -559,7 +611,7 @@ main {
   cursor: pointer;
 }
 .ruler-menu button:hover {
-  background: rgba(232, 228, 214, 0.1);
+  background: var(--panel-2);
 }
 
 /* The distance label: a small bubble centred above its ruler's midpoint, with
@@ -577,7 +629,7 @@ main {
   display: flex;
   align-items: center;
   gap: 5px;
-  background: rgba(27, 30, 23, 0.94);
+  background: var(--overlay);
   border: 1px solid var(--line);
   border-radius: 3px;
   padding: 3px 4px 3px 7px;
@@ -710,7 +762,7 @@ main {
   top: 0;
   transform: translate(8px, -50%);
   display: block;
-  background: rgba(27, 30, 23, 0.94);
+  background: var(--overlay);
   border: 1px solid var(--line);
   border-radius: 3px;
   padding: 1px 4px;
@@ -735,9 +787,10 @@ main {
 
 .card {
   width: 272px;
-  background: rgba(27, 30, 23, 0.94);
+  background: var(--overlay);
   border: 1px solid var(--line);
-  border-radius: 3px;
+  border-radius: 0;
+  box-shadow: var(--shadow);
   padding: 12px 14px;
   backdrop-filter: blur(6px);
 }
@@ -767,14 +820,14 @@ main {
   align-items: center;
   gap: 5px;
   background: none;
-  border: 1px solid #4fbf8b;
-  border-radius: 3px;
+  border: 1px solid var(--veld-lit);
+  border-radius: 0;
   padding: 2px 6px;
   font-family: var(--mono);
   font-size: 10px;
   font-weight: 700;
   letter-spacing: 0.08em;
-  color: #4fbf8b;
+  color: var(--veld-ink);
   cursor: pointer;
 }
 .live-badge .live-dot {
@@ -791,8 +844,8 @@ main {
    page that has quietly stopped receiving cannot be mistaken for a quiet farm.
    There is no Refresh button behind this any more, so it has to be loud. */
 .live-badge[data-stream='down'] {
-  color: #e9ae2f;
-  border-color: #e9ae2f;
+  color: var(--warn-ink);
+  border-color: var(--warn);
 }
 .live-badge[data-stream='down'] .live-dot {
   animation: live-reconnect 1.4s ease-in-out infinite;
@@ -839,10 +892,10 @@ main {
   text-align: left;
 }
 .count-history-row:hover {
-  background: rgba(255, 255, 255, 0.06);
+  background: var(--panel-2);
 }
 .count-history-row.active {
-  background: rgba(79, 191, 139, 0.15);
+  background: rgba(19, 154, 104, 0.14);
 }
 .count-history-count {
   color: var(--ink);
@@ -856,7 +909,7 @@ main {
   background: none;
   border: 1px solid var(--line);
   border-radius: 50%;
-  font-family: var(--display);
+  font-family: var(--body);
   font-size: 10px;
   font-style: italic;
   line-height: 1;
@@ -884,7 +937,7 @@ main {
    match the LIVE badge, which is the other "this is current" signal. */
 .source-tag[data-source='cbor'],
 .source-tag[data-source='ttn'] {
-  color: #4fbf8b;
+  color: var(--veld-ink);
 }
 .source-tag[data-source='log'] {
   color: var(--ink-dim);
@@ -944,8 +997,12 @@ main {
 .card h3 {
   margin: 0;
   font-family: var(--display);
-  font-size: 20px;
-  letter-spacing: 0.1em;
+  font-weight: 500;
+  font-size: 26px;
+  line-height: 1;
+  padding-top: 3px;
+  color: var(--ink-strong);
+  letter-spacing: 0.02em;
   text-transform: uppercase;
   display: flex;
   align-items: center;
@@ -1055,9 +1112,10 @@ main {
    so it still explains itself even while it isn't driving the markers. */
 .legend {
   width: 150px;
-  background: rgba(27, 30, 23, 0.9);
+  background: var(--overlay);
   border: 1px solid var(--line);
-  border-radius: 3px;
+  border-radius: 0;
+  box-shadow: var(--shadow);
   padding: 9px 12px;
   font-family: var(--mono);
   font-size: 10.5px;
@@ -1080,9 +1138,10 @@ main {
   opacity: 0.85;
 }
 .legend-title {
-  font-family: var(--display);
+  font-family: var(--ui);
+  font-weight: 500;
   text-transform: uppercase;
-  letter-spacing: 0.06em;
+  letter-spacing: 0.05em;
   font-size: 11px;
   color: var(--ink);
   margin-bottom: 1px;
@@ -1138,8 +1197,9 @@ footer {
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  font-family: var(--display);
-  letter-spacing: 0.14em;
+  font-family: var(--ui);
+  font-weight: 500;
+  letter-spacing: 0.08em;
   text-transform: uppercase;
   font-size: 12px;
   color: var(--ink-dim);
@@ -1153,7 +1213,7 @@ footer {
   height: 14px;
   border-radius: 50%;
   background: var(--alert);
-  color: var(--bg);
+  color: #fff;
   font-family: var(--body);
   font-weight: 700;
   font-size: 10px;
@@ -1173,12 +1233,6 @@ footer {
   font-family: var(--mono);
   font-size: 11px;
   padding: 4px 6px;
-  color-scheme: dark;
-}
-/* color-scheme: dark already renders this icon light — the global invert
-   above would flip it straight back to black, so cancel it here. */
-.trend-controls input[type='date']::-webkit-calendar-picker-indicator {
-  filter: none;
 }
 
 .trend-body {
@@ -1230,7 +1284,7 @@ footer {
   text-decoration: underline;
 }
 .alert-message {
-  color: var(--alert);
+  color: var(--alert-ink);
   text-align: right;
   white-space: nowrap;
 }
@@ -1239,10 +1293,10 @@ footer {
   white-space: nowrap;
 }
 .alert-gps-fix-yes {
-  color: #2e8b3d;
+  color: var(--veld-ink);
 }
 .alert-gps-fix-no {
-  color: #c13615;
+  color: var(--alert-ink);
 }
 .trend-toggles {
   width: 210px;
@@ -1345,7 +1399,7 @@ footer {
   right: 4px;
   font-size: 10px;
   padding: 3px 7px;
-  background: rgba(27, 30, 23, 0.85);
+  background: var(--overlay);
 }
 
 /* --- Modals ---------------------------------------------------------------- */
@@ -1361,15 +1415,39 @@ footer {
 .login-card {
   background: var(--panel);
   border: 1px solid var(--line);
-  border-radius: 3px;
-  padding: 26px 26px 22px;
-  width: 320px;
+  border-top: 6px solid var(--veld);
+  border-radius: 0;
+  padding: 28px 28px 24px;
+  width: 340px;
+  box-shadow: var(--shadow);
+}
+/* Full-colour wordmark with the product name under it. */
+.login-brand {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 6px;
+  margin-bottom: 20px;
+}
+.login-brand img {
+  display: block;
+  width: 220px;
+  height: auto;
+}
+.login-brand .login-product {
+  font-family: var(--display);
+  font-weight: 500;
+  font-size: 30px;
+  line-height: 1;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--ink-strong);
 }
 
 .modal-overlay {
   position: fixed;
   inset: 0;
-  background: rgba(12, 14, 9, 0.72);
+  background: var(--scrim);
   backdrop-filter: blur(3px);
   display: flex;
   align-items: center;
@@ -1381,7 +1459,8 @@ footer {
 .modal {
   background: var(--panel);
   border: 1px solid var(--line);
-  border-radius: 3px;
+  border-radius: 0;
+  box-shadow: var(--shadow);
   padding: 20px 22px;
   width: 360px;
   max-height: 86vh;
@@ -1393,9 +1472,12 @@ footer {
 
 .modal h2 {
   font-family: var(--display);
+  font-weight: 500;
   text-transform: uppercase;
-  letter-spacing: 0.12em;
-  font-size: 20px;
+  letter-spacing: 0.02em;
+  font-size: 32px;
+  line-height: 1;
+  color: var(--ink-strong);
   margin: 0;
 }
 .modal-head {
@@ -1418,19 +1500,20 @@ footer {
 }
 .modal-tabs button {
   flex: 1;
-  font-family: var(--display);
+  font-family: var(--ui);
+  font-weight: 500;
   text-transform: uppercase;
-  letter-spacing: 0.12em;
+  letter-spacing: 0.06em;
   font-size: 13px;
   padding: 8px;
   border: 1px solid var(--line);
-  border-radius: 2px;
+  border-radius: 0;
   color: var(--ink-dim);
 }
 .modal-tabs button.active {
-  color: var(--ink);
-  background: var(--panel-2);
-  border-color: var(--veld-lit);
+  color: #fff;
+  background: var(--veld);
+  border-color: var(--veld);
 }
 
 .modal-form {
@@ -1449,18 +1532,23 @@ footer {
   font-family: var(--mono);
 }
 
+/* Square orange action button (brand guide, Components). White on orange is
+   only 4.1:1, so the label stays big and bold. */
 .button-primary {
-  border: 1px solid var(--veld-lit);
-  color: var(--veld-lit);
-  border-radius: 2px;
-  padding: 8px 12px;
-  font-family: var(--display);
+  border: 1px solid var(--accent);
+  background: var(--accent);
+  color: #fff;
+  border-radius: 0;
+  padding: 9px 14px;
+  font-family: var(--ui);
+  font-weight: 700;
   text-transform: uppercase;
-  letter-spacing: 0.12em;
-  font-size: 13px;
+  letter-spacing: 0.06em;
+  font-size: 15px;
 }
 .button-primary:hover:not(:disabled) {
-  background: rgba(79, 191, 139, 0.12);
+  background: var(--accent-hover);
+  border-color: var(--accent-hover);
 }
 .button-primary:disabled {
   opacity: 0.5;
@@ -1468,12 +1556,13 @@ footer {
 }
 .button-danger {
   border: 1px solid var(--line);
-  color: var(--alert);
-  border-radius: 2px;
+  color: var(--alert-ink);
+  border-radius: 0;
   padding: 5px 9px;
-  font-family: var(--display);
+  font-family: var(--ui);
+  font-weight: 500;
   text-transform: uppercase;
-  letter-spacing: 0.1em;
+  letter-spacing: 0.05em;
   font-size: 11px;
 }
 .button-danger:hover {
@@ -1488,12 +1577,12 @@ footer {
 }
 .modal-error {
   font-size: 12px;
-  color: var(--alert);
+  color: var(--alert-ink);
   margin: 0;
 }
 .modal-ok {
   font-size: 12px;
-  color: var(--veld-lit);
+  color: var(--veld-ink);
   margin: 0;
 }
 
@@ -1513,18 +1602,18 @@ footer {
 }
 .admin-table th {
   text-align: left;
-  font-family: var(--display);
+  font-family: var(--ui);
   text-transform: uppercase;
-  letter-spacing: 0.1em;
+  letter-spacing: 0.05em;
   font-size: 11px;
   color: var(--ink-dim);
   font-weight: 500;
   padding: 6px 8px;
-  border-bottom: 1px solid var(--line);
+  border-bottom: 2px solid var(--ink-strong);
 }
 .admin-table td {
   padding: 6px 8px;
-  border-bottom: 1px solid rgba(51, 58, 44, 0.5);
+  border-bottom: 1px solid var(--line);
   vertical-align: middle;
 }
 .admin-table td.mono,
@@ -1570,10 +1659,10 @@ footer {
 }
 
 .status-ok {
-  color: var(--veld-lit);
+  color: var(--veld-ink);
 }
 .status-error {
-  color: var(--alert);
+  color: var(--alert-ink);
 }
 .status-idle {
   color: var(--ink-dim);
@@ -1703,26 +1792,26 @@ footer {
   gap: 8px;
   padding: 4px 4px 4px 10px;
   white-space: nowrap;
-  background: rgba(18, 20, 15, 0.92);
+  background: var(--overlay);
   border: 2px solid #e9ae2f;
   border-radius: 999px;
-  color: #fff;
+  color: var(--ink-strong);
   font-weight: 600;
   font-size: 13px;
-  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.5);
+  box-shadow: var(--shadow);
 }
 .geofence-name button {
   padding: 3px 9px;
   border-radius: 999px;
-  background: rgba(255, 255, 255, 0.14);
-  color: #fff;
+  background: var(--panel-2);
+  color: var(--ink);
   font: inherit;
   font-size: 12px;
   font-weight: 600;
   cursor: pointer;
 }
 .geofence-name button:hover {
-  background: rgba(255, 255, 255, 0.24);
+  background: var(--line);
 }
 
 .device-marker-wrap.dimmed {
@@ -1743,11 +1832,12 @@ footer {
   flex: 1;
   padding: 4px 6px;
   border: 1px solid var(--line);
-  border-radius: 3px;
+  border-radius: 0;
   background: transparent;
   color: var(--ink-dim);
-  font-family: var(--display);
-  letter-spacing: 0.08em;
+  font-family: var(--ui);
+  font-weight: 500;
+  letter-spacing: 0.05em;
   text-transform: uppercase;
   font-size: 11px;
   cursor: pointer;
@@ -1766,7 +1856,7 @@ footer {
 }
 .alert-row.alert-row-past {
   border-left-color: var(--ink-dim);
-  background: rgba(154, 160, 140, 0.08);
+  background: rgba(113, 114, 116, 0.08);
 }
 .alert-past-kind {
   color: var(--ink-dim);
@@ -1799,8 +1889,8 @@ footer {
   gap: 8px;
   padding: 6px 10px;
   border: 1px solid var(--warn);
-  border-radius: 2px;
-  color: var(--warn);
+  border-radius: 0;
+  color: var(--warn-ink);
   font-size: 12px;
 }
 
@@ -1814,14 +1904,14 @@ button.alert-row:hover {
   background: rgba(193, 54, 21, 0.16);
 }
 button.alert-row.alert-row-past:hover {
-  background: rgba(154, 160, 140, 0.16);
+  background: rgba(113, 114, 116, 0.16);
 }
 .alert-detail {
   margin-top: 10px;
   padding: 10px 10px 2px;
   border: 1px solid var(--line);
   border-radius: 2px;
-  background: rgba(34, 38, 29, 0.6);
+  background: var(--bg);
 }
 .alert-detail-head {
   display: flex;
@@ -1901,7 +1991,7 @@ button.alert-row.alert-row-past:hover {
 
 /* The arc grows and shrinks as it turns, like the iOS spinner's rhythm. */
 .loading-ring-arc {
-  stroke: var(--veld-lit);
+  stroke: var(--accent);
   stroke-linecap: round;
   stroke-dasharray: 1 340;
   transform-origin: 60px 60px;
@@ -1911,9 +2001,10 @@ button.alert-row.alert-row-past:hover {
 .loading-label {
   margin: 0;
   font-family: var(--display);
-  font-size: 15px;
-  font-weight: 600;
-  letter-spacing: 0.08em;
+  font-size: 24px;
+  font-weight: 500;
+  line-height: 1;
+  letter-spacing: 0.04em;
   text-transform: uppercase;
   color: var(--ink-dim);
 }
@@ -2030,7 +2121,7 @@ button.alert-row.alert-row-past:hover {
 
 .admin-subtle {
   margin-top: 4px;
-  color: var(--warn);
+  color: var(--warn-ink);
   font-size: 11px;
 }
 
@@ -2047,9 +2138,12 @@ button.alert-row.alert-row-past:hover {
 .admin-section-title {
   margin: 22px 0 4px;
   font-family: var(--display);
+  font-weight: 500;
   text-transform: uppercase;
-  font-size: 13px;
-  letter-spacing: 0.04em;
+  font-size: 22px;
+  line-height: 1;
+  letter-spacing: 0.02em;
+  color: var(--ink-strong);
 }
 
 .gateway-form {
@@ -2100,4 +2194,15 @@ button.alert-row.alert-row-past:hover {
   flex: none;
   min-width: 30px;
   text-align: right;
+}
+
+/* A status colour (battery, age) shown as a dot beside charcoal text: the
+   map colours stay for status, the text stays cream. */
+.level-dot {
+  display: inline-block;
+  width: 9px;
+  height: 9px;
+  margin-right: 6px;
+  border-radius: 50%;
+  vertical-align: 0;
 }

@@ -31,9 +31,9 @@ export function LoginScreen({ auth }: Props): JSX.Element {
   return (
     <div className="login-screen">
       <div className="login-card">
-        <div className="mark" style={{ marginBottom: 18 }}>
-          <img className="mark-logo" src="/farmranger-logo.svg" alt="" width="28" height="28" />
-          Farmranger<span>·</span>Tags
+        <div className="login-brand">
+          <img src="/farmranger-wordmark-white.svg" alt="FarmRanger — Livestock Security Collars" width="220" height="64" />
+          <span className="login-product">Tags</span>
         </div>
 
         <div className="modal-tabs">

@@ -9,7 +9,7 @@
     "build": "vite build",
     "preview": "vite preview",
     "typecheck": "tsc --noEmit",
-    "icons": "node scripts/make-icons.mjs"
+    "icons": "python scripts/make-icons.py"
   },
   "dependencies": {
     "@tagexplore/core": "*",

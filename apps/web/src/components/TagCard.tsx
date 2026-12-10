@@ -50,7 +50,8 @@ export function TagCard({ tag, devices, now, onClose, onShowTrend, gateways = []
         <dd>{formatAge(now - tag.lastSeenAt)} ago</dd>
 
         <dt>Battery</dt>
-        <dd style={{ color: batteryColor(tag.batteryMv) }}>
+        <dd>
+          <i className="level-dot" style={{ background: batteryColor(tag.batteryMv) }} />
           {tag.batteryMv === null ? '—' : `${tag.batteryMv}mV`} · {BATTERY_LABEL[level]}
         </dd>
 

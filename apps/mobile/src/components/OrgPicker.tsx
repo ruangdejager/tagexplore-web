@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 
 /**
- * The Farmranger logo with the organisation's name beside it. With more than
+ * The FarmRanger wordmark with the organisation's name beside it. With more than
  * one organisation the name is a dropdown: one tap opens the list, one tap
  * picks. Tapping anywhere else closes it.
  */
@@ -26,7 +26,7 @@ export function OrgPicker(props: {
 
   return (
     <div className="brand" ref={ref}>
-      <img className="brand-logo" src="/m/farmranger-logo.svg" alt="Farmranger Tags" width="34" height="34" />
+      <img className="brand-logo" src="/m/farmranger-wordmark-notag-white.svg" alt="FarmRanger Tags" width="108" height="28" />
       <button
         type="button"
         className="org-picker"

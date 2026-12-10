@@ -492,7 +492,7 @@ export function MapTab(props: {
       const dimmed = highlightTagIds !== null && !highlightTagIds.has(snap.tagId);
       L.circleMarker([snap.lat, snap.lon], {
         radius: isAlert ? 7 : 5.5,
-        color: isAlert && !dimmed ? '#ffffff' : '#12140f',
+        color: isAlert && !dimmed ? '#ffffff' : '#333333',
         weight: isAlert && !dimmed ? 2 : 1.5,
         opacity: dimmed ? 0.4 : 1,
         fillColor: dimmed ? DIMMED_COLOR : GPS_FIX_COLOR[gpsFixBand(snap, latestRoundIds, refNow)],

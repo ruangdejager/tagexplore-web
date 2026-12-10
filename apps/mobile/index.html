@@ -5,20 +5,25 @@
     <!-- viewport-fit=cover lets the app draw under the Dynamic Island and home
          bar; the CSS then pads with env(safe-area-inset-*) itself. -->
     <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
-    <meta name="theme-color" content="#12140f" />
+    <meta name="theme-color" content="#1A6040" />
     <meta name="apple-mobile-web-app-capable" content="yes" />
     <meta name="mobile-web-app-capable" content="yes" />
-    <meta name="apple-mobile-web-app-title" content="Farmranger Tags" />
+    <meta name="apple-mobile-web-app-title" content="FarmRanger Tags" />
     <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
     <meta name="format-detection" content="telephone=no" />
-    <link rel="manifest" href="/m/manifest.webmanifest" />
-    <link rel="apple-touch-icon" href="/m/icons/apple-touch-icon.png" />
-    <link rel="icon" type="image/svg+xml" href="/m/farmranger-logo.svg" />
-    <title>Farmranger Tags</title>
+    <!-- Written without the /m base: Vite adds it (dev and build alike). Spelled
+         /m/... here, the dev server doubled it to /m/m/... and served the page
+         in place of each icon. The tab icon has its own file name so a browser
+         holding the old icon fetches this one. -->
+    <link rel="manifest" href="/manifest.webmanifest" />
+    <link rel="apple-touch-icon" href="/icons/apple-touch-icon.png" />
+    <link rel="icon" type="image/svg+xml" href="/farmranger-favicon.svg" />
+    <link rel="icon" type="image/png" sizes="192x192" href="/icons/icon-192.png" />
+    <title>FarmRanger Tags</title>
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link
-      href="https://fonts.googleapis.com/css2?family=Barlow+Condensed:wght@500;600;700&family=Barlow:wght@400;500&family=IBM+Plex+Mono:wght@400;500&display=swap"
+      href="https://fonts.googleapis.com/css2?family=Teko:wght@400;500;600&family=Roboto:wght@400;500;700&family=Ubuntu:wght@400;500;700&family=Roboto+Mono:wght@400;500&display=swap"
       rel="stylesheet"
       media="print"
       onload="this.media='all'"

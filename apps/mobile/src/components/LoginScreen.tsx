@@ -24,8 +24,10 @@ export function LoginScreen({ onLoggedIn }: { onLoggedIn: (u: AuthUser) => void 
 
   return (
     <div className="login">
-      <img className="login-logo" src="/m/farmranger-logo.svg" alt="" width="84" height="84" />
-      <h1 className="login-title">Farmranger Tags</h1>
+      <h1 className="login-brand">
+        <img className="login-wordmark" src="/m/farmranger-wordmark-white.svg" alt="FarmRanger" width="240" height="70" />
+        <span className="login-product">Tags</span>
+      </h1>
       <form className="login-form" onSubmit={submit}>
         <label>
           <span>Username</span>

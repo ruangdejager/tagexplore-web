@@ -4,7 +4,7 @@ import { useEffect, useState } from 'react';
 const SLOW_MS = 15_000;
 
 /**
- * The Farmranger logo in a turning ring, shown while the session is checked
+ * The FarmRanger logo in a turning ring, shown while the session is checked
  * and the first organisation's data loads — instead of a bare dark page, which
  * is indistinguishable from a broken one. If it is still up after
  * `SLOW_MS` it says so and offers a reload.

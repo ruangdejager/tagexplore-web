@@ -6,7 +6,7 @@ const FADE_MS = 350;
 const SLOW_MS = 15_000;
 
 /**
- * The Farmranger logo inside a turning ring, over the whole app. Shown while
+ * The FarmRanger logo inside a turning ring, over the whole app. Shown while
  * the session is checked and while an organisation's data first loads, so the
  * map and the count never appear empty ("0/0", zoomed out over the country)
  * before the data arrives. It fades out rather than vanishing, which also

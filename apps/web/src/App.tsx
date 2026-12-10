@@ -628,8 +628,8 @@ function AuthedApp({ auth }: { auth: ReturnType<typeof useAuth> }): JSX.Element 
     <div id="app">
       <header>
         <button className="mark" onClick={() => window.location.reload()} title="Reload the page">
-          <img className="mark-logo" src="/farmranger-logo.svg" alt="" width="28" height="28" />
-          Farmranger<span>·</span>Tags
+          <img className="mark-logo" src="/farmranger-wordmark-notag-white.svg" alt="FarmRanger" width="139" height="36" />
+          <span className="mark-product">Tags</span>
         </button>
 
         <div className="tally">

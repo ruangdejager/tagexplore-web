@@ -139,7 +139,8 @@ function TagFacts({
     [
       'Battery',
       <>
-        <span style={{ color: batteryColor(tag.batteryMv) }}>
+        <span className="level-text">
+          <i className="level-dot" style={{ background: batteryColor(tag.batteryMv) }} aria-hidden="true" />
           {tag.batteryMv === null ? '—' : `${tag.batteryMv}mV`} · {BATTERY_LABEL[level]}
         </span>
         <span className="battery-bar">
