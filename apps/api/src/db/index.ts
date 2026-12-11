@@ -326,6 +326,9 @@ CREATE TABLE IF NOT EXISTS readings (
   fw_patch        INTEGER,
   gps_age_s       INTEGER,
   link_id         TEXT,
+  -- The tag's trigger value: the 12th item of a newer advanced-mode CBOR
+  -- record. NULL on anything older or any path that does not report it.
+  triggers        INTEGER,
   -- Which ingest path wrote this row: 'cbor' for a campaign the unit POSTed
   -- to us, 'log' for one scraped back out of its syslog. Both paths are live
   -- and write the same key, so this is what decides precedence: a scraped row
@@ -629,6 +632,8 @@ export interface ReadingInput {
   fwPatch: number | null;
   gpsAgeSeconds: number | null;
   linkId: string | null;
+  /** The tag's trigger value; null when the ingest path or firmware has none. */
+  triggers: number | null;
   /** Which ingest path produced this row — decides precedence on write. */
   source: DiscoverySource;
 }
@@ -740,6 +745,7 @@ export interface BotReadingRow {
   fw_patch: number | null;
   gps_age_s: number | null;
   link_id: string | null;
+  triggers: number | null;
   /** Which ingest path wrote the row: `'cbor'` for a pushed campaign, `'log'` for a scraped one. */
   source: string;
 }
@@ -807,6 +813,13 @@ function migrateReadingsLinkId(db: DatabaseSyncType): void {
   const columns = db.prepare('PRAGMA table_info(readings)').all() as Array<{ name: string }>;
   if (columns.some((c) => c.name === 'link_id')) return;
   db.exec('ALTER TABLE readings ADD COLUMN link_id TEXT');
+}
+
+/** Same idea as `migrateReadingsLinkId`, for the advanced record's appended `triggers` item. */
+function migrateReadingsTriggers(db: DatabaseSyncType): void {
+  const columns = db.prepare('PRAGMA table_info(readings)').all() as Array<{ name: string }>;
+  if (columns.some((c) => c.name === 'triggers')) return;
+  db.exec('ALTER TABLE readings ADD COLUMN triggers INTEGER');
 }
 
 /**
@@ -1103,6 +1116,7 @@ export class Store {
     migrateLegacyUserRole(this.db);
     migrateUserOrgs(this.db);
     migrateReadingsLinkId(this.db);
+    migrateReadingsTriggers(this.db);
     migrateDevicesRadioAndGps(this.db);
     migrateDeviceIngestMode(this.db);
     migrateDeviceIdentity(this.db);
@@ -2628,8 +2642,8 @@ export class Store {
     );
     const readingStmt = this.db.prepare(
       `INSERT OR REPLACE INTO readings
-       (bracket_at, device_imei, tag_id, battery_mv, rssi, hops, wave_count, movement_state, lat, lon, has_gps, fw_patch, gps_age_s, link_id, source)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+       (bracket_at, device_imei, tag_id, battery_mv, rssi, hops, wave_count, movement_state, lat, lon, has_gps, fw_patch, gps_age_s, link_id, triggers, source)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     );
     const roundExistsStmt = this.db.prepare('SELECT 1 FROM rounds WHERE bracket_at = ? AND device_imei = ?');
     const roundStmt = this.db.prepare(
@@ -2680,6 +2694,9 @@ export class Store {
         r.fwPatch,
         r.gpsAgeSeconds,
         r.linkId,
+        // `?? null`: fixtures and older callers build readings without the
+        // field, and node:sqlite refuses to bind `undefined`.
+        r.triggers ?? null,
         r.source,
       );
       roundStmt.run(r.bracketAt, r.deviceImei, r.bracketAt, r.deviceImei, input.receivedAt);
@@ -2748,14 +2765,14 @@ export class Store {
   writeReadings(readings: ReadingInput[], rounds: RoundInput[], opts: { anchorWindowMs?: number } = {}): number {
     const readingStmt = this.db.prepare(
       `INSERT INTO readings
-       (bracket_at, device_imei, tag_id, battery_mv, rssi, hops, wave_count, movement_state, lat, lon, has_gps, fw_patch, gps_age_s, link_id, source)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+       (bracket_at, device_imei, tag_id, battery_mv, rssi, hops, wave_count, movement_state, lat, lon, has_gps, fw_patch, gps_age_s, link_id, triggers, source)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
        ON CONFLICT (bracket_at, device_imei, tag_id) DO UPDATE SET
          battery_mv = excluded.battery_mv, rssi = excluded.rssi, hops = excluded.hops,
          wave_count = excluded.wave_count, movement_state = excluded.movement_state,
          lat = excluded.lat, lon = excluded.lon, has_gps = excluded.has_gps,
          fw_patch = excluded.fw_patch, gps_age_s = excluded.gps_age_s,
-         link_id = excluded.link_id, source = excluded.source
+         link_id = excluded.link_id, triggers = excluded.triggers, source = excluded.source
        WHERE readings.source <> 'cbor'`,
     );
     const roundStmt = this.db.prepare(
@@ -2807,6 +2824,7 @@ export class Store {
           r.fwPatch,
           r.gpsAgeSeconds,
           r.linkId,
+          r.triggers ?? null,
           r.source,
         );
       }
@@ -2868,8 +2886,8 @@ export class Store {
     );
     const readingStmt = this.db.prepare(
       `INSERT OR REPLACE INTO readings
-       (bracket_at, device_imei, tag_id, battery_mv, rssi, hops, wave_count, movement_state, lat, lon, has_gps, fw_patch, gps_age_s, link_id, source)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+       (bracket_at, device_imei, tag_id, battery_mv, rssi, hops, wave_count, movement_state, lat, lon, has_gps, fw_patch, gps_age_s, link_id, triggers, source)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     );
     const roundStmt = this.db.prepare(
       `INSERT INTO rounds
@@ -2957,6 +2975,7 @@ export class Store {
           r.fwPatch,
           r.gpsAgeSeconds,
           r.linkId,
+          r.triggers ?? null,
           r.source,
         );
       }
@@ -3261,7 +3280,7 @@ export class Store {
     const readingRows = this.db
       .prepare(
         `SELECT r.device_imei, r.tag_id, r.battery_mv, r.rssi, r.hops, r.wave_count, r.movement_state,
-                r.lat, r.lon, r.has_gps, r.fw_patch, r.gps_age_s, r.link_id, r.source
+                r.lat, r.lon, r.has_gps, r.fw_patch, r.gps_age_s, r.link_id, r.triggers, r.source
            FROM readings r
            JOIN devices d ON d.imei = r.device_imei
           WHERE d.org_id = :org AND r.bracket_at = :bracket
@@ -3289,6 +3308,7 @@ export class Store {
       fw_patch: number | null;
       gps_age_s: number | null;
       link_id: string | null;
+      triggers: number | null;
       source: string;
     }>;
 
@@ -3334,6 +3354,7 @@ export class Store {
       fwVersionPatch: r.fw_patch,
       gpsAgeSeconds: r.gps_age_s,
       linkId: r.link_id,
+      triggers: r.triggers,
       source: asDiscoverySource(r.source),
     }));
 
@@ -3386,7 +3407,7 @@ export class Store {
             WHERE t.org_id = :org
          )
          SELECT p.tag_id, p.label, l.bracket_at AS last_seen_at, l.battery_mv, l.rssi, l.hops,
-                l.wave_count, l.movement_state, l.fw_patch, l.link_id, l.device_imei AS source_device_imei,
+                l.wave_count, l.movement_state, l.fw_patch, l.link_id, l.triggers, l.device_imei AS source_device_imei,
                 g.lat, g.lon, g.bracket_at AS fix_at, g.gps_age_s, p.reading_count,
                 -- The first still reading after that. Two readers disagreeing
                 -- in the latest round can leave no streak to measure; the
@@ -3412,6 +3433,7 @@ export class Store {
       movement_state: number | null;
       fw_patch: number | null;
       link_id: string | null;
+      triggers: number | null;
       source_device_imei: string;
       lat: number | null;
       lon: number | null;
@@ -3432,6 +3454,7 @@ export class Store {
       movementState: r.movement_state,
       fwVersionPatch: r.fw_patch,
       linkId: r.link_id,
+      triggers: r.triggers,
       sourceDeviceImei: r.source_device_imei,
       lat: r.lat,
       lon: r.lon,
@@ -3453,7 +3476,7 @@ export class Store {
     const rows = this.db
       .prepare(
         `SELECT r.bracket_at, r.device_imei, r.tag_id, r.battery_mv, r.rssi, r.hops, r.wave_count,
-                r.movement_state, r.lat, r.lon, r.has_gps, r.fw_patch, r.gps_age_s, r.link_id
+                r.movement_state, r.lat, r.lon, r.has_gps, r.fw_patch, r.gps_age_s, r.link_id, r.triggers
            FROM readings r
            JOIN devices d ON d.imei = r.device_imei
           WHERE d.org_id = :org AND r.bracket_at > :from AND r.bracket_at <= :to
@@ -3476,6 +3499,7 @@ export class Store {
       fw_patch: number | null;
       gps_age_s: number | null;
       link_id: string | null;
+      triggers: number | null;
     }>;
     return rows.map((r) => ({
       bracketAt: r.bracket_at,
@@ -3492,6 +3516,7 @@ export class Store {
       fwVersionPatch: r.fw_patch,
       gpsAgeSeconds: r.gps_age_s,
       linkId: r.link_id,
+      triggers: r.triggers,
     }));
   }
 
@@ -3924,7 +3949,7 @@ export class Store {
     const rows = this.db
       .prepare(
         `SELECT r.bracket_at, r.device_imei, r.tag_id, r.battery_mv, r.rssi, r.hops, r.wave_count,
-                r.movement_state, r.lat, r.lon, r.has_gps, r.fw_patch, r.gps_age_s, r.link_id, r.source
+                r.movement_state, r.lat, r.lon, r.has_gps, r.fw_patch, r.gps_age_s, r.link_id, r.triggers, r.source
            FROM readings r
            JOIN devices d ON d.imei = r.device_imei
           WHERE d.org_id = ? AND r.bracket_at BETWEEN ? AND ?

@@ -127,6 +127,7 @@ function storeBlocks(store: Store, config: Config, imei: string, allBlocks: Disc
         fwPatch: tag.fwVersionPatch,
         gpsAgeSeconds: tag.gpsAgeSeconds,
         linkId: tag.linkId,
+        triggers: tag.triggers,
         source: 'log',
       });
     }

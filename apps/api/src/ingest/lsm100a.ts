@@ -128,5 +128,6 @@ export function lsm100aToTagReading(report: Lsm100aReport, devEui: string, rssi:
     fwVersionPatch: report.fw.patch,
     gpsAgeSeconds: hasGps && report.positionAgeMin !== null ? report.positionAgeMin * 60 : null,
     linkId: null,
+    triggers: null,
   };
 }

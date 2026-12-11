@@ -28,6 +28,12 @@ export interface TagReading {
    * firmware's own "no link yet" value).
    */
   linkId: string | null;
+  /**
+   * The tag's trigger value — the 12th item of an advanced-mode CBOR record
+   * (and a `Triggers` log column, should the log ever print one). Only on
+   * newer firmware; null when the reading predates it or the mode has none.
+   */
+  triggers: number | null;
 }
 
 /** One `*HH:MM:SS(+02:00)` discovery block from one device's log. */

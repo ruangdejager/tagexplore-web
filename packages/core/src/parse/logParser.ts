@@ -76,6 +76,7 @@ const COLUMN_ALIASES: Record<string, TagField> = {
   fwpatch: 'fwVersionPatch',
   ages: 'gpsAgeSeconds',
   rssisrc: 'linkId',
+  triggers: 'triggers',
 };
 
 /** Fallback for logs predating the self-describing header line. */
@@ -183,6 +184,7 @@ function parseTagRow(rowParts: string[], columnMap: ColumnMap): TagReading | nul
     fwVersionPatch: toIntOrNull('fwVersionPatch'),
     gpsAgeSeconds: toIntOrNull('gpsAgeSeconds'),
     linkId,
+    triggers: toIntOrNull('triggers'),
   };
 }
 

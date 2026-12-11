@@ -21,6 +21,10 @@ const EMPTY_CAMPAIGN = 'A5011A00A1B2C302194FB0031A6AA1F94004000580';
 const NO_RECORDS_KEY = 'A4011A00A1B2C302194FB0031A6AA1F9400400';
 const BASIC_ONE_RECORD = 'A5011A00A1B2C302194FB0031A6AA1F9400401058189193E1E190E35384301163A017F5A7F1A01B2375519015901';
 
+/** A real body off a unit whose advanced records carry a 12th item, `triggers`. */
+const FIELD_TWELVE_ITEM =
+  'A7011A1558124102197595031A6B1BF3FE040005828C1A0880172701013825190EDA013A02063F621A011F72A00119124101008C1A0880092801013821190EF6000000011912410000061827071B000314504CFD831C';
+
 const PRIMARY_DEVICE_ID = 0x00a1b2c3;
 const SESSION_UTC = 1_789_000_000;
 /** Just after the fixtures' own session clock, so they pass the RTC sanity check. */
@@ -82,6 +86,7 @@ describe('decodeTagDiscovery', () => {
       fwVersionPatch: 8,
       gpsAgeSeconds: null,
       linkId: 'B2C3',
+      triggers: null,
     });
 
     // Tag 1234: 2 hops, wave 3, -102 dBm, 3890 mV, moving, no fix, patch 7, no link.
@@ -98,6 +103,7 @@ describe('decodeTagDiscovery', () => {
       fwVersionPatch: 7,
       gpsAgeSeconds: null,
       linkId: null,
+      triggers: null,
     });
   });
 
@@ -122,6 +128,7 @@ describe('decodeTagDiscovery', () => {
         fwVersionPatch: 22,
         gpsAgeSeconds: 345,
         linkId: null,
+        triggers: null,
       },
     ]);
   });
@@ -185,6 +192,45 @@ describe('decodeTagDiscovery', () => {
     const body = buildAdvanced([[0xabcd, 1, 1, -80, 4000, 1, 0, 0, 1, 0, 1]]);
     const result = decodeTagDiscovery(body);
     expect(result.ok && result.campaign.tags[0]?.linkId).toBeNull();
+  });
+
+  it('reads the 12th advanced item as triggers, and leaves it null on an 11-item record', () => {
+    const body = buildAdvanced([
+      [0xabcd, 1, 1, -80, 4000, 1, 0, 0, 1, 0, 0, 5],
+      [0x1234, 1, 1, -80, 4000, 1, 0, 0, 1, 0, 0],
+    ]);
+    const result = decodeTagDiscovery(body);
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.campaign.skippedRecords).toBe(0);
+    expect(result.campaign.tags.map((t) => [t.id, t.triggers])).toEqual([
+      ['ABCD', 5],
+      ['1234', null],
+    ]);
+  });
+
+  it('still skips an advanced record of any other length', () => {
+    const body = buildAdvanced([
+      [0xabcd, 1, 1, -80, 4000, 1, 0, 0, 1, 0, 0, 5, 9],
+      [0x1234, 1, 1, -80, 4000, 1, 0, 0, 1, 0],
+    ]);
+    const result = decodeTagDiscovery(body);
+    expect(result.ok && result.campaign.tags).toEqual([]);
+    expect(result.ok && result.campaign.skippedRecords).toBe(2);
+  });
+
+  it('decodes a real 12-item campaign from a field unit', () => {
+    // Captured off unit 866760051753756 (primary 15581241, v3.1.1): two
+    // frtag3 tags, the first with a valid fix, both with triggers 0.
+    const result = decodeTagDiscovery(bytes(FIELD_TWELVE_ITEM));
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.campaign.primaryTagId).toBe('15581241');
+    expect(result.campaign.skippedRecords).toBe(0);
+    expect(result.campaign.tags).toEqual([
+      expect.objectContaining({ id: '08801727', rssi: -38, battery: 3802, hasGps: true, lat: -33.963875, lon: 18.838176, triggers: 0 }),
+      expect.objectContaining({ id: '08800928', rssi: -34, battery: 3830, hasGps: false, lat: null, lon: null, triggers: 0 }),
+    ]);
   });
 
   it('accepts every encoding width the firmware might pick for a field', () => {
@@ -350,6 +396,20 @@ describe('storeTagDiscovery', () => {
     store.setOrgDiscoveryMode(ORG, 'advanced');
     expect(storeTagDiscovery(store, config, IMEI, decoded(ADVANCED_TWO_RECORDS), NOW_MS, 65).outcome).toBe('stored');
     expect(store.listModeMismatches(ORG)).toEqual([]);
+  });
+
+  it('stores triggers and carries them to the raw round and the tag snapshot', () => {
+    store.addOrgTags(ORG, ['ABCD']);
+    const body = buildAdvanced([[0xabcd, 1, 1, -80, 4000, 1, 0, 0, 1, 0, 0, 3]]);
+    const result = decodeTagDiscovery(body);
+    if (!result.ok) throw new Error(result.error);
+    const stored = storeTagDiscovery(store, config, IMEI, result.campaign, NOW_MS, body.length);
+    expect(stored.outcome).toBe('stored');
+
+    expect(store.listReadingsWindow(ORG, 0, Number.MAX_SAFE_INTEGER).map((r) => r.triggers)).toEqual([3]);
+    expect(store.discoveryDetail(ORG, stored.bracketAt as number).readings.map((r) => r.triggers)).toEqual([3]);
+    const window = { orgId: ORG, from: 0, to: Number.MAX_SAFE_INTEGER };
+    expect(store.tagSnapshots(window).map((t) => [t.tagId, t.triggers])).toEqual([['ABCD', 3]]);
   });
 
   it('writes readings and a round for a known device', () => {

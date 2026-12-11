@@ -195,6 +195,7 @@ export function DiscoveryRawModal({ bracketAt, orgId, excludeDeviceImeis, onClos
                   <th>Fix age</th>
                   <th>FW</th>
                   <th>Link</th>
+                  <th>Triggers</th>
                 </tr>
               </thead>
               <tbody>
@@ -216,11 +217,12 @@ export function DiscoveryRawModal({ bracketAt, orgId, excludeDeviceImeis, onClos
                     <td className="mono">{r.gpsAgeSeconds === null ? '—' : `${r.gpsAgeSeconds}s`}</td>
                     <td className="mono">{orDash(r.fwVersionPatch)}</td>
                     <td className="mono">{orDash(r.linkId)}</td>
+                    <td className="mono">{orDash(r.triggers)}</td>
                   </tr>
                 ))}
                 {detail.readings.length === 0 && (
                   <tr>
-                    <td colSpan={11} className="dim">
+                    <td colSpan={12} className="dim">
                       No readings stored for this bracket.
                     </td>
                   </tr>

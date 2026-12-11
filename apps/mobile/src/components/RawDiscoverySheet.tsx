@@ -128,6 +128,7 @@ export function RawDiscoverySheet(props: { orgId: string; bracketAt: number; onC
                   <th>Fix age</th>
                   <th>FW</th>
                   <th>Link</th>
+                  <th>Triggers</th>
                 </tr>
               </thead>
               <tbody>
@@ -144,11 +145,12 @@ export function RawDiscoverySheet(props: { orgId: string; bracketAt: number; onC
                     <td>{r.gpsAgeSeconds === null ? '—' : `${r.gpsAgeSeconds}s`}</td>
                     <td>{orDash(r.fwVersionPatch)}</td>
                     <td>{orDash(r.linkId)}</td>
+                    <td>{orDash(r.triggers)}</td>
                   </tr>
                 ))}
                 {detail.readings.length === 0 && (
                   <tr>
-                    <td colSpan={11}>No readings stored for this bracket.</td>
+                    <td colSpan={12}>No readings stored for this bracket.</td>
                   </tr>
                 )}
               </tbody>

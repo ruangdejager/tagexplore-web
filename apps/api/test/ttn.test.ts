@@ -184,6 +184,7 @@ describe('decodeLoRaWanReport', () => {
       fwVersionPatch: 3,
       gpsAgeSeconds: 95,
       linkId: null,
+      triggers: null,
     });
   });
 
@@ -500,6 +501,7 @@ describe('POST /api/ingest/ttn', () => {
         fw_patch: 5,
         gps_age_s: 95,
         link_id: null,
+        triggers: null,
         source: 'ttn',
       },
     ]);

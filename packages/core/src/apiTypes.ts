@@ -464,6 +464,8 @@ export interface DiscoveryReadingDetail {
   fwVersionPatch: number | null;
   gpsAgeSeconds: number | null;
   linkId: string | null;
+  /** The tag's trigger value; null on firmware or modes that do not report it. */
+  triggers: number | null;
   source: DiscoverySource;
 }
 
@@ -494,6 +496,8 @@ export interface TagSnapshot {
   /** The id of the tag this reading relayed through to reach the reader — the
    *  mesh's real next hop. Only on newer firmware; null when there was none. */
   linkId: string | null;
+  /** The tag's trigger value at its latest reading; null when that reading carried none. */
+  triggers: number | null;
   /** The device whose log carried the most recent reading. */
   sourceDeviceImei: string;
   /** Most recent GPS-carrying reading. Null when the tag has never reported a fix. */

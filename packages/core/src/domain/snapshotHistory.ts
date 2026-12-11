@@ -30,6 +30,7 @@ export interface HistoryReading {
   fwVersionPatch: number | null;
   gpsAgeSeconds: number | null;
   linkId: string | null;
+  triggers: number | null;
 }
 
 export interface SnapshotHistory {
@@ -81,6 +82,7 @@ export function snapshotsAt(history: SnapshotHistory, at: number): { snapshots: 
           movementState: null,
           fwVersionPatch: null,
           linkId: null,
+          triggers: null,
           sourceDeviceImei: r.deviceImei,
           lat: null,
           lon: null,
@@ -105,6 +107,7 @@ export function snapshotsAt(history: SnapshotHistory, at: number): { snapshots: 
       s.movementState = r.movementState;
       s.fwVersionPatch = r.fwVersionPatch;
       s.linkId = r.linkId;
+      s.triggers = r.triggers;
       s.sourceDeviceImei = r.deviceImei;
     }
     if (r.hasGps && r.bracketAt >= (s.fixAt ?? -Infinity)) {

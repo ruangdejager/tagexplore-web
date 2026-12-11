@@ -156,6 +156,7 @@ function TagFacts({
   if (tag.hops !== null) rows.push(['Hops', `${tag.hops}${tag.waveCount !== null ? ` · wave ${tag.waveCount}` : ''}`]);
   if (tag.movementState !== null) rows.push(['Movement', MOVEMENT[tag.movementState] ?? String(tag.movementState)]);
   if (tag.fwVersionPatch !== null) rows.push(['Firmware', `patch ${tag.fwVersionPatch}`]);
+  if (tag.triggers !== null) rows.push(['Triggers', String(tag.triggers)]);
   if (gateways.length > 0) {
     rows.push([
       'Gateways',

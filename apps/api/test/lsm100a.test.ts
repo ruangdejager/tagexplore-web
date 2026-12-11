@@ -176,6 +176,7 @@ describe('POST /api/ingest/ttn with an LSM100A uplink', () => {
         fw_patch: 2,
         gps_age_s: 29 * 60,
         link_id: null,
+        triggers: null,
         source: 'ttn',
       },
     ]);

@@ -139,6 +139,7 @@ export function reportToTagReading(report: LoRaWanReport, rssi: number): TagRead
     fwVersionPatch: report.fwPatch,
     gpsAgeSeconds: report.gpsValid ? report.gpsAgeS : null,
     linkId: null,
+    triggers: null,
   };
 }
 
@@ -395,6 +396,7 @@ export function storeTtnUplink(store: Store, uplink: TtnUplink, bus?: LiveBus): 
     fwPatch: tag.fwVersionPatch,
     gpsAgeSeconds: tag.gpsAgeSeconds,
     linkId: null,
+    triggers: null,
     source: 'ttn',
   };
 

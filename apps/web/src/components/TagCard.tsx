@@ -101,6 +101,13 @@ export function TagCard({ tag, devices, now, onClose, onShowTrend, gateways = []
           </>
         )}
 
+        {tag.triggers !== null && (
+          <>
+            <dt>Triggers</dt>
+            <dd>{tag.triggers}</dd>
+          </>
+        )}
+
         <dt>Heard by</dt>
         <dd>{device?.label || shortDeviceId(tag.sourceDeviceImei)}</dd>
 

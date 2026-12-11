@@ -25,7 +25,9 @@
  *   4: mode             uint    0 = advanced, 1 = basic
  *   5: records          array   positional arrays, 0..64 (advanced) / 0..32 (basic);
  *                               an empty array, or the key left out entirely,
- *                               is a campaign that heard nothing
+ *                               is a campaign that heard nothing. An advanced
+ *                               record is 11 items, or 12 on newer firmware
+ *                               with `triggers` appended last
  *   6: durationS        uint    seconds, the unit's own measurement of how long
  *                               the discovery campaign took; 0 = not measured
  *                               (always 0 on a basic-mode campaign — see below)
@@ -58,8 +60,13 @@ import { admitDiscovery } from './discoveryMode.js';
 export const MODE_ADVANCED = 0;
 export const MODE_BASIC = 1;
 
-/** Record shapes are positional, so the item count is the only structural check. */
+/**
+ * Record shapes are positional, so the item count is the only structural check.
+ * An advanced record is 11 items on older firmware and 12 on newer, which
+ * appends `triggers` after `gpsValid`; the first 11 are the same either way.
+ */
 const ADVANCED_ITEMS = 11;
+const ADVANCED_ITEMS_WITH_TRIGGERS = 12;
 const BASIC_ITEMS = 9;
 
 /**
@@ -169,8 +176,9 @@ function coordinate(microDegrees: unknown, hasGps: boolean): number | null {
 }
 
 function advancedRecord(record: unknown[]): TagReading | null {
-  if (record.length !== ADVANCED_ITEMS) return null;
-  const [deviceId, hopCount, wave, rssi, batMv, moveState, latUDeg, lonUDeg, fwPatch, rssiSrc, gpsValid] = record;
+  if (record.length !== ADVANCED_ITEMS && record.length !== ADVANCED_ITEMS_WITH_TRIGGERS) return null;
+  const [deviceId, hopCount, wave, rssi, batMv, moveState, latUDeg, lonUDeg, fwPatch, rssiSrc, gpsValid, triggers] =
+    record;
 
   const id = tagIdFrom(deviceId);
   if (id === null || !isInt(rssi) || !isInt(batMv)) return null;
@@ -196,6 +204,8 @@ function advancedRecord(record: unknown[]): TagReading | null {
     // Advanced records do not carry a fix age at all; basic ones do.
     gpsAgeSeconds: null,
     linkId,
+    // Absent on an 11-item record (older firmware) — not the same as 0.
+    triggers: isInt(triggers) ? triggers : null,
   };
 }
 
@@ -223,6 +233,8 @@ function basicRecord(record: unknown[]): TagReading | null {
     gpsAgeSeconds: hasGps && isInt(gpsAgeS) ? gpsAgeS : null,
     // Basic records carry no RssiSrc column, so there is never a link to name.
     linkId: null,
+    // Nor a triggers item: that is advanced-only.
+    triggers: null,
   };
 }
 
@@ -414,6 +426,7 @@ export function storeTagDiscovery(
     fwPatch: tag.fwVersionPatch,
     gpsAgeSeconds: tag.gpsAgeSeconds,
     linkId: tag.linkId,
+    triggers: tag.triggers,
     source: 'cbor',
   }));
 
