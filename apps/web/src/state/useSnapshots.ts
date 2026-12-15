@@ -38,7 +38,6 @@ export function useSnapshots(
   orgId: string | null,
   hours: number,
   enabled: boolean,
-  excludeDeviceImeis?: string[],
   /** Bumped by `useLiveEvents` whenever the server says this org has new data. */
   liveNonce = 0,
   /** Whether that stream is up — decides which of the two poll cadences applies. */
@@ -58,12 +57,6 @@ export function useSnapshots(
 
   const refresh = useCallback(() => setNonce((n) => n + 1), []);
 
-  // Joined to a string for the dependency array: `excludeDeviceImeis` is a new
-  // array reference on every render even when its contents haven't changed,
-  // and re-fetching on every render (rather than only when the actual toggle
-  // set changes) would defeat the point of this hook's own polling cadence.
-  const excludeDeviceImeisKey = excludeDeviceImeis?.join(',') ?? '';
-
   useEffect(() => {
     if (!enabled) {
       setSnapshots([]);
@@ -74,7 +67,7 @@ export function useSnapshots(
 
     let cancelled = false;
     setLoading(true);
-    Promise.all([api.fetchSnapshots(orgId, hours, excludeDeviceImeis), api.fetchDevices(orgId)])
+    Promise.all([api.fetchSnapshots(orgId, hours), api.fetchDevices(orgId)])
       .then(([snapshotRes, deviceRes]) => {
         if (cancelled) return;
         setSnapshots(snapshotRes.snapshots);
@@ -96,7 +89,7 @@ export function useSnapshots(
     return () => {
       cancelled = true;
     };
-  }, [orgId, hours, enabled, nonce, liveNonce, excludeDeviceImeisKey]);
+  }, [orgId, hours, enabled, nonce, liveNonce]);
 
   useEffect(() => {
     if (!enabled) return;

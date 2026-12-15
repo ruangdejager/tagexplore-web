@@ -17,7 +17,8 @@ import type { LinkReading, TagSnapshot } from '../apiTypes.js';
  */
 export interface HistoryReading {
   bracketAt: number;
-  deviceImei: string;
+  /** Null when the reader belongs to another organisation (see `TagSnapshot`). */
+  deviceImei: string | null;
   tagId: string;
   batteryMv: number | null;
   rssi: number | null;

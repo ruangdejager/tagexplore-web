@@ -153,21 +153,13 @@ function AuthedApp({ auth }: { auth: ReturnType<typeof useAuth> }): JSX.Element 
   const orgId = viewOrgId ?? availableOrgs[0]?.id ?? null;
   const canSeeData = orgId !== null;
 
-  // Undefined (not an empty array) when nothing is excluded — the server's
-  // own convention for "no filter, every device kept", and cheaper than
-  // sending every device's id back on the common case of none switched off.
-  const excludeDeviceImeis = useMemo(
-    () => (hiddenDeviceImeis.size > 0 ? [...hiddenDeviceImeis] : undefined),
-    [hiddenDeviceImeis],
-  );
-
   // The last three days of rounds, loaded once after the first paint (the
   // effect further down), so clicking a recent round in the count history
   // shows it straight away instead of waiting on a year-long snapshot query
   // per click. A round newer than the copy fetches a fresh one; one older than
   // three days still asks the server for that round on its own.
   const [snapHistory, setSnapHistory] = useState<{ key: string; data: SnapshotHistory } | null>(null);
-  const snapHistoryKey = `${orgId ?? ''}|${excludeDeviceImeis?.join(',') ?? ''}`;
+  const snapHistoryKey = orgId ?? '';
   const snapHistoryCurrent = snapHistory?.key === snapHistoryKey ? snapHistory.data : null;
   const needsNewerHistory = historyAt !== null && snapHistoryCurrent !== null && historyAt > snapHistoryCurrent.to;
   const historyLocal = useMemo(() => {
@@ -188,7 +180,6 @@ function AuthedApp({ auth }: { auth: ReturnType<typeof useAuth> }): JSX.Element 
     orgId,
     SNAPSHOT_WINDOW_HOURS,
     canSeeData,
-    excludeDeviceImeis,
     live.dataNonce,
     live.connected,
   );
@@ -219,7 +210,7 @@ function AuthedApp({ auth }: { auth: ReturnType<typeof useAuth> }): JSX.Element 
     }
     let cancelled = false;
     api
-      .fetchSnapshotsAt(orgId, historyAt, excludeDeviceImeis)
+      .fetchSnapshotsAt(orgId, historyAt)
       .then((res) => {
         if (!cancelled) {
           setHistorySnapshots(res.snapshots);
@@ -235,7 +226,7 @@ function AuthedApp({ auth }: { auth: ReturnType<typeof useAuth> }): JSX.Element 
     return () => {
       cancelled = true;
     };
-  }, [historyAt, orgId, excludeDeviceImeis, historyCovered]);
+  }, [historyAt, orgId, historyCovered]);
 
   // Same idea for the readers themselves — the purple marker for a past round
   // belongs at wherever that reader actually was then, not its live position.
@@ -455,7 +446,7 @@ function AuthedApp({ auth }: { auth: ReturnType<typeof useAuth> }): JSX.Element 
     if (snapHistoryCurrent && !needsNewerHistory) return;
     let cancelled = false;
     api
-      .fetchSnapshotHistory(orgId, HISTORY_PRELOAD_HOURS, excludeDeviceImeis)
+      .fetchSnapshotHistory(orgId, HISTORY_PRELOAD_HOURS)
       .then((data) => {
         if (!cancelled) setSnapHistory({ key: snapHistoryKey, data });
       })
@@ -497,12 +488,15 @@ function AuthedApp({ auth }: { auth: ReturnType<typeof useAuth> }): JSX.Element 
   const mapSourceSnapshots =
     historyAt !== null ? (historyLocal?.snapshots ?? historySnapshots ?? snapshots) : snapshots;
   const mapSourceLinks = historyAt !== null ? (historyLocal?.links ?? historyLinks ?? links) : links;
-  // Devices come back unfiltered (the list shows every reader dimmed, not
-  // hidden) — the map, unlike the list, has to actually drop the marker for
-  // one switched off, same as it drops that reader's tags.
+  // Switching a reader off only hides the reader: its marker and the link
+  // lines drawn to it. Its tags stay, since a reader is only the way a tag's
+  // reading reached the server — which tags are shown is the whitelist's call.
+  // So the full list still places tags (a tag with no fix of its own stands at
+  // the reader that heard it); only the map's markers drop the hidden ones.
+  const roundDevices = historyAt !== null && historyDevices !== null ? historyDevices : devices;
   const mapSourceDevices = useMemo(
-    () => (historyAt !== null && historyDevices !== null ? historyDevices : devices).filter((d) => !hiddenDeviceImeis.has(d.imei)),
-    [historyAt, historyDevices, devices, hiddenDeviceImeis],
+    () => roundDevices.filter((d) => !hiddenDeviceImeis.has(d.imei)),
+    [roundDevices, hiddenDeviceImeis],
   );
   const mapVisible = useMemo(() => {
     const needle = query.trim().toLowerCase();
@@ -543,9 +537,9 @@ function AuthedApp({ auth }: { auth: ReturnType<typeof useAuth> }): JSX.Element 
   const geofenceInfo = useMemo(() => {
     if (geofences.length === 0) return null;
     const refNow = historyAt ?? now;
-    const allocations = allocateTagsToGeofences(mapToggledSnapshots, mapSourceDevices, geofences, discoveryWindow, refNow);
+    const allocations = allocateTagsToGeofences(mapToggledSnapshots, roundDevices, geofences, discoveryWindow, refNow);
     return geofenceStats(allocations, geofences, checkedInTagIds(mapToggledSnapshots, discoveryWindow, refNow));
-  }, [geofences, mapToggledSnapshots, mapSourceDevices, discoveryWindow, historyAt, now]);
+  }, [geofences, mapToggledSnapshots, roundDevices, discoveryWindow, historyAt, now]);
   // A geofence that has gone away (another org, a re-read feed) can't stay highlighted.
   const activeHighlight = highlightRegionId !== null && geofenceInfo?.has(highlightRegionId) ? highlightRegionId : null;
   // What "Recentre" frames to on either map: every org tag's own position,
@@ -802,7 +796,6 @@ function AuthedApp({ auth }: { auth: ReturnType<typeof useAuth> }): JSX.Element 
             lorawan={ttnOrg}
             onGoLive={goLive}
             latestDiscoveryAt={latestDiscoveryAt}
-            excludeDeviceImeis={excludeDeviceImeis}
             canSeeRawData={canSeeRawData}
             onShowRaw={setRawDiscoveryAt}
             liveNonce={live.dataNonce}
@@ -873,7 +866,6 @@ function AuthedApp({ auth }: { auth: ReturnType<typeof useAuth> }): JSX.Element 
         <DiscoveryRawModal
           bracketAt={rawDiscoveryAt}
           orgId={orgId}
-          excludeDeviceImeis={excludeDeviceImeis}
           onClose={() => setRawDiscoveryAt(null)}
         />
       )}

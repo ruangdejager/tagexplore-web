@@ -34,6 +34,7 @@
 import { formatTagId, type TagReading } from '@tagexplore/core';
 import type { ReadingInput, Store, TtnGatewayInput } from '../db/index.js';
 import type { LiveBus } from '../events/bus.js';
+import { publishReadings } from '../events/readings.js';
 import { admitDiscovery } from './discoveryMode.js';
 import { decodeLsm100aReport, LSM100A_FPORT, lsm100aToTagReading } from './lsm100a.js';
 
@@ -416,6 +417,13 @@ export function storeTtnUplink(store: Store, uplink: TtnUplink, bus?: LiveBus): 
 
   // Every uplink is announced, not only a slot's first: each one adds a tag
   // the open browsers have not got yet.
-  bus?.publish({ type: 'readings', orgId: app.orgId, imei: app.deviceImei, at: uplink.receivedAt, bracketAt });
+  publishReadings(bus, store, {
+    orgId: app.orgId,
+    imei: app.deviceImei,
+    at: uplink.receivedAt,
+    bracketAt,
+    from: bracketAt,
+    to: bracketAt,
+  });
   return { outcome: 'stored', tagId: tag.id, bracketAt, orgId: app.orgId, tagCount: result.tagCount };
 }

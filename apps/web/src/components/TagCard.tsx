@@ -5,6 +5,7 @@ import {
   batteryLevel,
   formatAge,
   positionAge,
+  OTHER_ORG_READER,
   shortDeviceId,
   type DeviceRow,
   type GatewayReception,
@@ -109,7 +110,9 @@ export function TagCard({ tag, devices, now, onClose, onShowTrend, gateways = []
         )}
 
         <dt>Heard by</dt>
-        <dd>{device?.label || shortDeviceId(tag.sourceDeviceImei)}</dd>
+        <dd>
+          {tag.sourceDeviceImei === null ? OTHER_ORG_READER : device?.label || shortDeviceId(tag.sourceDeviceImei)}
+        </dd>
 
         {gateways.length > 0 && (
           <>

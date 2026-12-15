@@ -44,9 +44,6 @@ interface Props {
   /** The live latest reading's bracket, from the tag snapshots. Not shown —
    *  it only tells this panel a new round has landed and it should refetch. */
   latestDiscoveryAt: number | null;
-  /** Devices switched off in the main list — the count history's own fetch
-   *  needs this too, since it comes from a separate query than `snapshots`. */
-  excludeDeviceImeis?: string[];
   /**
    * Whether this account may open a round's raw data — `dev` and `admin` only.
    * The server enforces the same rule; this just keeps the icon off a client's
@@ -121,7 +118,6 @@ export function CountPanel({
   onSelectTag,
   onGoLive,
   latestDiscoveryAt,
-  excludeDeviceImeis,
   canSeeRawData,
   onShowRaw,
   liveNonce,
@@ -152,7 +148,7 @@ export function CountPanel({
       setHistoryLoading(true);
       const generation = historyGeneration.current;
       api
-        .fetchDiscoveryCounts(orgId, HISTORY_PAGE, excludeDeviceImeis)
+        .fetchDiscoveryCounts(orgId, HISTORY_PAGE)
         .then((res) => {
           if (generation !== historyGeneration.current) return;
           setHistory(res.counts);
@@ -170,7 +166,7 @@ export function CountPanel({
     const generation = historyGeneration.current;
     setHistoryLoadingMore(true);
     api
-      .fetchDiscoveryCounts(orgId, HISTORY_PAGE, excludeDeviceImeis, oldest)
+      .fetchDiscoveryCounts(orgId, HISTORY_PAGE, oldest)
       .then((res) => {
         if (generation !== historyGeneration.current) return;
         // Filtered against the current tail rather than trusted blindly, in
@@ -207,7 +203,7 @@ export function CountPanel({
       setLatestUplinkAt(null);
     }
     api
-      .fetchDiscoveryCounts(orgId, 1, excludeDeviceImeis)
+      .fetchDiscoveryCounts(orgId, 1)
       .then((res) => {
         if (!cancelled) setLatest(res.counts[0] ?? null);
       })
@@ -215,7 +211,7 @@ export function CountPanel({
     return () => {
       cancelled = true;
     };
-  }, [latestDiscoveryAt, liveNonce, orgId, excludeDeviceImeis, lorawan]);
+  }, [latestDiscoveryAt, liveNonce, orgId, lorawan]);
 
   // A different org or device filter changes every row's count, so the list
   // starts over from the newest page rather than patching what's loaded.
@@ -224,14 +220,14 @@ export function CountPanel({
     if (history === null) return;
     const generation = historyGeneration.current;
     api
-      .fetchDiscoveryCounts(orgId, HISTORY_PAGE, excludeDeviceImeis)
+      .fetchDiscoveryCounts(orgId, HISTORY_PAGE)
       .then((res) => {
         if (generation !== historyGeneration.current) return;
         setHistory(res.counts);
         setHistoryHasMore(res.counts.length === HISTORY_PAGE);
       })
       .catch(() => {});
-  }, [orgId, excludeDeviceImeis]);
+  }, [orgId]);
 
   // A new round only touches the newest rows, so refresh the first page and
   // keep every older page already scrolled into view.
@@ -239,7 +235,7 @@ export function CountPanel({
     if (history === null) return;
     const generation = historyGeneration.current;
     api
-      .fetchDiscoveryCounts(orgId, HISTORY_PAGE, excludeDeviceImeis)
+      .fetchDiscoveryCounts(orgId, HISTORY_PAGE)
       .then((res) => {
         if (generation !== historyGeneration.current) return;
         setHistory((prev) => {

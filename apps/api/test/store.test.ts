@@ -137,13 +137,85 @@ describe('readings', () => {
     expect(snapshots.map((s) => s.tagId)).toEqual(['3E1E']);
   });
 
-  it('does not leak another organisation’s readings, even for the same tag id', () => {
+  it('shows a whitelisted tag whichever organisation’s reader heard it, without naming that reader', () => {
+    store.addOrgTags(ORG, ['3E1E']);
+    store.writeReadings([reading({ bracketAt: T0, tagId: '3E1E', deviceImei: OTHER_DEVICE, batteryMv: 3111 })], []);
+
+    const [snap] = store.tagSnapshots({ orgId: ORG, from: T0 - HOUR, to: T0 + HOUR });
+    expect(snap?.batteryMv).toBe(3111);
+    expect(snap?.sourceDeviceImei).toBeNull();
+    // The reader's own organisation has not whitelisted the tag, so it sees nothing.
+    expect(store.tagSnapshots({ orgId: OTHER_ORG, from: T0 - HOUR, to: T0 + HOUR })).toEqual([]);
+  });
+
+  it('shows the same tag to every organisation that whitelists it', () => {
     store.addOrgTags(ORG, ['3E1E']);
     store.addOrgTags(OTHER_ORG, ['3E1E']);
     store.writeReadings([reading({ bracketAt: T0, tagId: '3E1E', deviceImei: OTHER_DEVICE, batteryMv: 3111 })], []);
 
-    expect(store.tagSnapshots({ orgId: ORG, from: T0 - HOUR, to: T0 + HOUR })).toEqual([]);
-    expect(store.tagSnapshots({ orgId: OTHER_ORG, from: T0 - HOUR, to: T0 + HOUR })[0]?.batteryMv).toBe(3111);
+    const window = { from: T0 - HOUR, to: T0 + HOUR };
+    expect(store.tagSnapshots({ orgId: ORG, ...window })[0]).toMatchObject({ batteryMv: 3111, sourceDeviceImei: null });
+    expect(store.tagSnapshots({ orgId: OTHER_ORG, ...window })[0]).toMatchObject({
+      batteryMv: 3111,
+      sourceDeviceImei: OTHER_DEVICE,
+    });
+  });
+
+  it('withholds another organisation’s reader from history, link and detail rows too', () => {
+    store.addOrgTags(ORG, ['3E1E', '441F']);
+    store.writeReadings(
+      [
+        reading({ bracketAt: T0, tagId: '3E1E', deviceImei: OTHER_DEVICE }),
+        reading({ bracketAt: T0, tagId: '441F', deviceImei: DEVICE }),
+        // Not whitelisted by ORG and heard by someone else's reader: none of ORG's business.
+        reading({ bracketAt: T0, tagId: '5A5A', deviceImei: OTHER_DEVICE }),
+      ],
+      [],
+    );
+    const window = { orgId: ORG, from: T0 - HOUR, to: T0 + HOUR };
+
+    const history = store.historyReadings(window).map((r) => [r.tagId, r.deviceImei]);
+    expect(history.sort()).toEqual([
+      ['3E1E', null],
+      ['441F', DEVICE],
+    ]);
+    const links = store.linkReadings(window).map((r) => [r.tagId, r.sourceDeviceImei]);
+    expect(links.sort()).toEqual([
+      ['3E1E', null],
+      ['441F', DEVICE],
+    ]);
+    const detail = store.discoveryDetail(ORG, T0).readings.map((r) => [r.tagId, r.deviceImei]);
+    expect(detail.sort()).toEqual([
+      ['3E1E', null],
+      ['441F', DEVICE],
+    ]);
+  });
+
+  it('dates a whitelisted tag’s last sighting from any reader', () => {
+    store.addOrgTags(ORG, ['3E1E']);
+    store.writeReadings([reading({ bracketAt: T0, tagId: '3E1E', deviceImei: OTHER_DEVICE })], []);
+    expect(store.listOrgTags(ORG)[0]?.lastSeenAt).toBe(T0);
+  });
+
+  it('keeps a tag another organisation has whitelisted out of the unclaimed queue', () => {
+    store.addOrgTags(OTHER_ORG, ['3E1E']);
+    store.writeReadings(
+      [reading({ bracketAt: T0, tagId: '3E1E' }), reading({ bracketAt: T0, tagId: '441F' })],
+      [],
+    );
+    expect(store.listUnclaimedTags(T0 - HOUR, ORG).map((t) => t.tagId)).toEqual(['441F']);
+  });
+
+  it('names every other organisation a reader’s batch of readings matters to', () => {
+    store.createOrg('org-c', 'Org C');
+    store.addOrgTags(OTHER_ORG, ['3E1E']);
+    store.addOrgTags('org-c', ['441F']);
+    store.writeReadings(
+      [reading({ bracketAt: T0, tagId: '3E1E' }), reading({ bracketAt: T0 + 5 * HOUR, tagId: '441F' })],
+      [],
+    );
+    expect(store.orgsListingTagsHeardBy(DEVICE, T0 - HOUR, T0 + HOUR)).toEqual([OTHER_ORG]);
+    expect(store.orgsListingTagsHeardBy(DEVICE, T0 - HOUR, T0 + 6 * HOUR).sort()).toEqual([OTHER_ORG, 'org-c']);
   });
 
   it('respects the window', () => {
@@ -481,7 +553,7 @@ describe('gpsPoints', () => {
     expect(points).toHaveLength(2);
   });
 
-  it('excludes tags not on the whitelist and readings from another organisation', () => {
+  it('takes whitelisted tags from any reader and leaves out the rest', () => {
     store.addOrgTags(ORG, ['3E1E']);
     store.writeReadings(
       [
@@ -493,7 +565,8 @@ describe('gpsPoints', () => {
     );
 
     const points = store.gpsPoints({ orgId: ORG, from: T0 - HOUR, to: T0 + HOUR });
-    expect(points).toEqual([{ lat: -33.96, lon: 18.83 }]);
+    expect(points).toHaveLength(2);
+    expect(points).toEqual(expect.arrayContaining([{ lat: -33.96, lon: 18.83 }, { lat: -1, lon: -1 }]));
   });
 });
 
@@ -539,38 +612,42 @@ describe('listDiscoveryCounts', () => {
     ]);
   });
 
-  it('drops an excluded device’s round from the duration the same way it drops its readings', () => {
-    store.addOrgTags(ORG, ['3E1E']);
-    store.writeReadings(
-      [
-        reading({ bracketAt: T0, tagId: '3E1E', deviceImei: DEVICE }),
-        reading({ bracketAt: T0, tagId: '3E1E', deviceImei: SECOND_DEVICE }),
-      ],
-      [
-        round({ bracketAt: T0, deviceImei: DEVICE, durationSeconds: 86 }),
-        round({ bracketAt: T0, deviceImei: SECOND_DEVICE, durationSeconds: 12 }),
-      ],
-    );
-
-    expect(store.listDiscoveryCounts(ORG, 200, [DEVICE])).toEqual([
-      { bracketAt: T0, count: 1, durationSeconds: 12, receivedAt: null, source: 'log' },
-    ]);
-  });
-
-  it('ignores tags not on the whitelist and rounds from another organisation', () => {
-    store.addOrgTags(ORG, ['3E1E']);
-    store.addOrgTags(OTHER_ORG, ['3E1E']);
+  it('counts whitelisted tags whichever organisation’s reader heard them, and only those', () => {
+    store.addOrgTags(ORG, ['3E1E', '5A5A']);
     store.writeReadings(
       [
         reading({ bracketAt: T0, tagId: '3E1E' }),
         reading({ bracketAt: T0, tagId: '441F' }), // not whitelisted
-        reading({ bracketAt: T0, tagId: '3E1E', deviceImei: OTHER_DEVICE }), // other org
+        reading({ bracketAt: T0, tagId: '3E1E', deviceImei: OTHER_DEVICE }), // same tag, other org's reader
+        reading({ bracketAt: T0, tagId: '5A5A', deviceImei: OTHER_DEVICE }), // only the other org's reader heard it
+        // A round only another organisation's reader ran still lists, since it heard one of ours.
+        reading({ bracketAt: T0 - HOUR, tagId: '5A5A', deviceImei: OTHER_DEVICE }),
       ],
       [],
     );
 
     expect(store.listDiscoveryCounts(ORG)).toEqual([
-      { bracketAt: T0, count: 1, durationSeconds: null, receivedAt: null, source: 'log' },
+      { bracketAt: T0, count: 2, durationSeconds: null, receivedAt: null, source: 'log' },
+      { bracketAt: T0 - HOUR, count: 1, durationSeconds: null, receivedAt: null, source: 'log' },
+    ]);
+  });
+
+  it('times a round by another organisation’s reader only when it heard one of this organisation’s tags', () => {
+    store.addOrgTags(ORG, ['3E1E']);
+    store.writeReadings(
+      [
+        reading({ bracketAt: T0, tagId: '3E1E', deviceImei: OTHER_DEVICE }),
+        reading({ bracketAt: T0 - HOUR, tagId: '441F', deviceImei: OTHER_DEVICE }),
+      ],
+      [
+        round({ bracketAt: T0, deviceImei: OTHER_DEVICE, durationSeconds: 70 }),
+        // Heard nothing of ORG's: neither listed nor timed for ORG.
+        round({ bracketAt: T0 - HOUR, deviceImei: OTHER_DEVICE, durationSeconds: 99 }),
+      ],
+    );
+
+    expect(store.listDiscoveryCounts(ORG)).toEqual([
+      { bracketAt: T0, count: 1, durationSeconds: 70, receivedAt: null, source: 'log' },
     ]);
   });
 
@@ -634,11 +711,8 @@ describe('listDiscoveryCounts', () => {
       [round({ bracketAt: T0 - 3 * HOUR })],
     );
 
-    expect(store.listDiscoveryCounts(ORG, 2, undefined, T0).map((c) => c.bracketAt)).toEqual([
-      T0 - HOUR,
-      T0 - 2 * HOUR,
-    ]);
-    expect(store.listDiscoveryCounts(ORG, 2, undefined, T0 - 2 * HOUR).map((c) => c.bracketAt)).toEqual([T0 - 3 * HOUR]);
+    expect(store.listDiscoveryCounts(ORG, 2, T0).map((c) => c.bracketAt)).toEqual([T0 - HOUR, T0 - 2 * HOUR]);
+    expect(store.listDiscoveryCounts(ORG, 2, T0 - 2 * HOUR).map((c) => c.bracketAt)).toEqual([T0 - 3 * HOUR]);
   });
 });
 
@@ -698,25 +772,19 @@ describe('discoveryDetail', () => {
     ]);
   });
 
-  it('drops an excluded device the same way the count list does', () => {
-    store.addOrgTags(ORG, ['3E1E']);
+  it('never reaches into another organisation\u2019s round beyond its own whitelisted tags', () => {
+    store.addOrgTags(OTHER_ORG, ['3E1E']);
     store.writeReadings(
-      [
-        reading({ bracketAt: T0, tagId: '3E1E', deviceImei: DEVICE }),
-        reading({ bracketAt: T0, tagId: '3E1E', deviceImei: SECOND_DEVICE }),
-      ],
-      [round({ bracketAt: T0, deviceImei: DEVICE }), round({ bracketAt: T0, deviceImei: SECOND_DEVICE })],
+      [reading({ bracketAt: T0, tagId: '3E1E', deviceImei: OTHER_DEVICE })],
+      [round({ bracketAt: T0, deviceImei: OTHER_DEVICE })],
     );
 
-    const detail = store.discoveryDetail(ORG, T0, [DEVICE]);
-    expect(detail.rounds.map((r) => r.deviceImei)).toEqual([SECOND_DEVICE]);
-    expect(detail.readings.map((r) => r.deviceImei)).toEqual([SECOND_DEVICE]);
-  });
-
-  it('never reaches into another organisation\u2019s round', () => {
-    store.addOrgTags(OTHER_ORG, ['3E1E']);
-    store.writeReadings([reading({ bracketAt: T0, tagId: '3E1E', deviceImei: OTHER_DEVICE })], []);
-
     expect(store.discoveryDetail(ORG, T0)).toEqual({ bracketAt: T0, rounds: [], readings: [] });
+
+    // Once ORG whitelists the tag, the reading shows, still without the reader or its round.
+    store.addOrgTags(ORG, ['3E1E']);
+    const detail = store.discoveryDetail(ORG, T0);
+    expect(detail.rounds).toEqual([]);
+    expect(detail.readings.map((r) => [r.tagId, r.deviceImei])).toEqual([['3E1E', null]]);
   });
 });

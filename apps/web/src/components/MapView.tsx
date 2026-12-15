@@ -785,7 +785,8 @@ export function MapView({
         // device that reported it got excluded — so link straight to
         // whichever reader's own log actually carries this reading, rather
         // than just dropping the line for it.
-        if (!origin) origin = deviceByImei.get(reading.sourceDeviceImei);
+        // Null for another organisation's reader, which is never drawn.
+        if (!origin && reading.sourceDeviceImei !== null) origin = deviceByImei.get(reading.sourceDeviceImei);
         if (!origin) continue;
 
         const tagPoint: { lat: number; lon: number } = { lat: tag.lat, lon: tag.lon };

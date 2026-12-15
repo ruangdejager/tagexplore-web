@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import type { DiscoveryDetail, DiscoveryRoundDetail, DiscoverySource } from '@tagexplore/core';
+import { OTHER_ORG_READER } from '@tagexplore/core';
 import * as api from '../api.js';
 import { Sheet } from './Sheet.js';
 
@@ -132,10 +133,10 @@ export function RawDiscoverySheet(props: { orgId: string; bracketAt: number; onC
                 </tr>
               </thead>
               <tbody>
-                {detail.readings.map((r) => (
-                  <tr key={`${r.deviceImei}-${r.tagId}`}>
+                {detail.readings.map((r, i) => (
+                  <tr key={`${r.deviceImei ?? `other-${i}`}-${r.tagId}`}>
                     <td>{r.tagId}</td>
-                    <td>{r.deviceImei.slice(-3)}</td>
+                    <td>{r.deviceImei === null ? OTHER_ORG_READER : r.deviceImei.slice(-3)}</td>
                     <td>{r.batteryMv === null ? '—' : `${r.batteryMv}`}</td>
                     <td>{orDash(r.rssi)}</td>
                     <td>{orDash(r.waveCount)}</td>

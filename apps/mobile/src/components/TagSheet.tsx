@@ -7,6 +7,7 @@ import {
   batteryPercent,
   formatAge,
   positionAge,
+  OTHER_ORG_READER,
   shortDeviceId,
   type DeviceRow,
   type GatewayReception,
@@ -49,7 +50,7 @@ export function TagSheet(props: {
   // A LoRaWAN tag's newest uplink and the gateways that heard it. Only for
   // the live card: a past round's card would otherwise list today's gateways.
   const [gateways, setGateways] = useState<GatewayReception[]>([]);
-  const viaTtn = tag?.sourceDeviceImei.startsWith('ttn:') === true;
+  const viaTtn = tag?.sourceDeviceImei?.startsWith('ttn:') === true;
   useEffect(() => {
     setGateways([]);
     if (historic || !viaTtn) return;
@@ -170,7 +171,10 @@ function TagFacts({
       </span>,
     ]);
   } else {
-    rows.push(['Heard by', device?.label || shortDeviceId(tag.sourceDeviceImei)]);
+    rows.push([
+      'Heard by',
+      tag.sourceDeviceImei === null ? OTHER_ORG_READER : device?.label || shortDeviceId(tag.sourceDeviceImei),
+    ]);
   }
   rows.push(['Rounds', `${tag.readingCount} in window`]);
   rows.push(['Reported', <span className="mono small">{timestamp(tag.lastSeenAt)}</span>]);

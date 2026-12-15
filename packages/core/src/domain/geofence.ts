@@ -226,7 +226,8 @@ export function allocateTagsToGeofences(
   const out = new Map<string, TagGeofenceAllocation>();
 
   for (const snap of snapshots) {
-    const position = resolveTagPosition(snap, readers.get(snap.sourceDeviceImei), fixInWindow(snap, window, nowMs, latestRound));
+    const reader = snap.sourceDeviceImei === null ? undefined : readers.get(snap.sourceDeviceImei);
+    const position = resolveTagPosition(snap, reader, fixInWindow(snap, window, nowMs, latestRound));
     const base = { tagId: snap.tagId, position };
     if (!position) {
       out.set(snap.tagId, { ...base, regionIds: [], outsideMeters: 0, reason: 'no-position' });

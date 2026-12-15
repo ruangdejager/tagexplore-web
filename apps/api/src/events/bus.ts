@@ -8,7 +8,7 @@
  *
  * The signal deliberately carries no tag data. It says "org X has new data",
  * and the client then re-fetches through the ordinary org-scoped endpoints,
- * which re-authorise and re-apply the tag whitelist and device exclusions. That
+ * which re-authorise and re-apply the tag whitelist. That
  * keeps filtering in exactly one place instead of growing a second
  * serialisation path that has to be kept in step with the first.
  *

@@ -127,12 +127,10 @@ function scoped(path: string, orgId: string | null, params: Record<string, strin
 export const fetchSnapshots = (
   orgId: string | null,
   hours: number,
-  excludeDeviceImeis?: string[],
 ): Promise<{ from: number; to: number; snapshots: TagSnapshot[]; links: LinkReading[] }> =>
   request(
     scoped('/api/snapshots', orgId, {
       hours,
-      excludeDevices: excludeDeviceImeis?.length ? excludeDeviceImeis.join(',') : undefined,
     }),
   );
 
@@ -146,13 +144,11 @@ export const fetchSnapshots = (
 export const fetchSnapshotsAt = (
   orgId: string | null,
   at: number,
-  excludeDeviceImeis?: string[],
 ): Promise<{ from: number; to: number; snapshots: TagSnapshot[]; links: LinkReading[] }> =>
   request(
     scoped('/api/snapshots', orgId, {
       to: at,
       from: Math.max(0, at - 364 * 86_400_000),
-      excludeDevices: excludeDeviceImeis?.length ? excludeDeviceImeis.join(',') : undefined,
     }),
   );
 
@@ -160,12 +156,10 @@ export const fetchSnapshotsAt = (
 export const fetchSnapshotHistory = (
   orgId: string | null,
   hours: number,
-  excludeDeviceImeis?: string[],
 ): Promise<SnapshotHistory> =>
   request(
     scoped('/api/snapshot-history', orgId, {
       hours,
-      excludeDevices: excludeDeviceImeis?.length ? excludeDeviceImeis.join(',') : undefined,
     }),
   );
 
@@ -185,7 +179,6 @@ export const fetchTagPositions = (
 export const fetchDiscoveryCounts = (
   orgId: string | null,
   limit = 200,
-  excludeDeviceImeis?: string[],
   /** Only rounds strictly older than this bracket — the next page back. */
   before?: number,
 ): Promise<{ counts: DiscoveryCountPoint[] }> =>
@@ -193,7 +186,6 @@ export const fetchDiscoveryCounts = (
     scoped('/api/discovery-counts', orgId, {
       limit,
       before,
-      excludeDevices: excludeDeviceImeis?.length ? excludeDeviceImeis.join(',') : undefined,
     }),
   );
 
@@ -206,12 +198,10 @@ export const fetchDiscoveryCounts = (
 export const fetchDiscoveryDetail = (
   orgId: string | null,
   at: number,
-  excludeDeviceImeis?: string[],
 ): Promise<DiscoveryDetail> =>
   request(
     scoped('/api/discovery-detail', orgId, {
       at,
-      excludeDevices: excludeDeviceImeis?.length ? excludeDeviceImeis.join(',') : undefined,
     }),
   );
 

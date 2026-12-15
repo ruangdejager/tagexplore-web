@@ -1,14 +1,12 @@
 import { useEffect, useState } from 'react';
 import type { DiscoveryDetail, DiscoveryRoundDetail, DiscoverySource } from '@tagexplore/core';
-import { formatTagId } from '@tagexplore/core';
+import { OTHER_ORG_READER, formatTagId } from '@tagexplore/core';
 import * as api from '../api.js';
 
 interface Props {
   /** The bracket whose raw data to show — the count-history row that was clicked. */
   bracketAt: number;
   orgId: string | null;
-  /** Kept in step with the history list itself, so the table shows the same readers. */
-  excludeDeviceImeis?: string[];
   onClose: () => void;
 }
 
@@ -118,7 +116,7 @@ function RoundBlock({ round }: { round: DiscoveryRoundDetail }): JSX.Element {
  * — the question it exists to answer is "did this come from the unit itself or
  * out of its log, and does what landed match what the unit says it sent".
  */
-export function DiscoveryRawModal({ bracketAt, orgId, excludeDeviceImeis, onClose }: Props): JSX.Element {
+export function DiscoveryRawModal({ bracketAt, orgId, onClose }: Props): JSX.Element {
   const [detail, setDetail] = useState<DiscoveryDetail | null>(null);
   const [error, setError] = useState<string | null>(null);
 
@@ -127,7 +125,7 @@ export function DiscoveryRawModal({ bracketAt, orgId, excludeDeviceImeis, onClos
     setDetail(null);
     setError(null);
     api
-      .fetchDiscoveryDetail(orgId, bracketAt, excludeDeviceImeis)
+      .fetchDiscoveryDetail(orgId, bracketAt)
       .then((res) => {
         if (live) setDetail(res);
       })
@@ -137,7 +135,7 @@ export function DiscoveryRawModal({ bracketAt, orgId, excludeDeviceImeis, onClos
     return () => {
       live = false;
     };
-  }, [bracketAt, orgId, excludeDeviceImeis]);
+  }, [bracketAt, orgId]);
 
   // Escape closes, same as the other overlays.
   useEffect(() => {
@@ -199,13 +197,13 @@ export function DiscoveryRawModal({ bracketAt, orgId, excludeDeviceImeis, onClos
                 </tr>
               </thead>
               <tbody>
-                {detail.readings.map((r) => (
-                  <tr key={`${r.deviceImei}-${r.tagId}`}>
+                {detail.readings.map((r, i) => (
+                  <tr key={`${r.deviceImei ?? `other-${i}`}-${r.tagId}`}>
                     <td className="mono">{r.tagId}</td>
                     {/* No ingest path per row: the reader column already names
                         the round it belongs to, and that round's own block
                         above says how it arrived. */}
-                    <td className="mono">{r.deviceImei}</td>
+                    <td className="mono">{r.deviceImei ?? OTHER_ORG_READER}</td>
                     <td className="mono">{r.batteryMv === null ? '—' : `${r.batteryMv} mV`}</td>
                     <td className="mono">{orDash(r.rssi)}</td>
                     <td className="mono">{orDash(r.waveCount)}</td>

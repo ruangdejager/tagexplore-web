@@ -15,6 +15,10 @@ const { DatabaseSync } = createRequire(import.meta.url)('node:sqlite') as { Data
  * the reference. When two readers share a tag's latest round the old query
  * took either row, so fields read off that row are compared only where there
  * was no tie; counts, times and membership are compared everywhere.
+ *
+ * The reference's scope follows the current rule rather than the one it was
+ * first written under: the whitelist alone decides whose tag it is, any
+ * reader's readings count, and another organisation's reader is withheld.
  */
 
 const ORG = 'org-a';
@@ -28,13 +32,11 @@ const T0 = Date.parse('2026-08-28T10:00:00Z');
 const BRACKET = 15 * 60_000;
 const BRACKETS = 300;
 
-const REFERENCE_SQL = (filterSql: string) => `
+const REFERENCE_SQL = `
   WITH scoped AS (
     SELECT r.* FROM readings r
-      JOIN devices d ON d.imei = r.device_imei
-     WHERE d.org_id = :org AND r.bracket_at BETWEEN :from AND :to
+     WHERE r.bracket_at BETWEEN :from AND :to
        AND EXISTS (SELECT 1 FROM org_tags t WHERE t.org_id = :org AND t.tag_id = r.tag_id)
-       ${filterSql}
   ),
   latest AS (
     SELECT * FROM (SELECT *, ROW_NUMBER() OVER (PARTITION BY tag_id ORDER BY bracket_at DESC) rn FROM scoped)
@@ -57,7 +59,9 @@ const REFERENCE_SQL = (filterSql: string) => `
      GROUP BY s.tag_id
   )
   SELECT l.tag_id, ot.label, l.bracket_at AS last_seen_at, l.battery_mv, l.rssi, l.movement_state,
-         l.device_imei AS source_device_imei, g.lat, g.lon, g.bracket_at AS fix_at, g.gps_age_s,
+         CASE WHEN l.device_imei IN (SELECT imei FROM devices WHERE org_id = :org) THEN l.device_imei END
+           AS source_device_imei,
+         g.lat, g.lon, g.bracket_at AS fix_at, g.gps_age_s,
          c.n AS reading_count,
          CASE WHEN l.movement_state = 1 THEN COALESCE(ss.since, l.bracket_at) END AS still_since
     FROM latest l
@@ -74,7 +78,7 @@ interface ReferenceRow {
   battery_mv: number | null;
   rssi: number | null;
   movement_state: number | null;
-  source_device_imei: string;
+  source_device_imei: string | null;
   lat: number | null;
   lon: number | null;
   fix_at: number | null;
@@ -163,25 +167,19 @@ afterEach(() => {
   rmSync(dir, { recursive: true, force: true });
 });
 
-function reference(orgId: string, from: number, to: number, exclude?: string[]): ReferenceRow[] {
-  const params: Record<string, string | number> = { org: orgId, from, to };
-  const placeholders = (exclude ?? []).map((imei, i) => {
-    params[`x${i}`] = imei;
-    return `:x${i}`;
-  });
-  const filterSql = placeholders.length ? `AND r.device_imei NOT IN (${placeholders.join(', ')})` : '';
-  return raw.prepare(REFERENCE_SQL(filterSql)).all(params) as unknown as ReferenceRow[];
+function reference(orgId: string, from: number, to: number): ReferenceRow[] {
+  return raw.prepare(REFERENCE_SQL).all({ org: orgId, from, to }) as unknown as ReferenceRow[];
 }
 
-/** How many of the org's readings (after exclusions) the tag has in this one round. */
-function orgReadingsAt(orgId: string, tagId: string, at: number, exclude: string[] | undefined, gpsOnly: boolean): number {
-  const rows = raw
+/** How many readers' readings the tag has in this one round. */
+function readingsAt(tagId: string, at: number, gpsOnly: boolean): number {
+  const row = raw
     .prepare(
-      `SELECT r.device_imei FROM readings r JOIN devices d ON d.imei = r.device_imei
-        WHERE d.org_id = ? AND r.tag_id = ? AND r.bracket_at = ?${gpsOnly ? ' AND r.has_gps = 1' : ''}`,
+      `SELECT COUNT(*) AS n FROM readings r
+        WHERE r.tag_id = ? AND r.bracket_at = ?${gpsOnly ? ' AND r.has_gps = 1' : ''}`,
     )
-    .all(orgId, tagId, at) as Array<{ device_imei: string }>;
-  return rows.filter((row) => !exclude?.includes(row.device_imei)).length;
+    .get(tagId, at) as { n: number };
+  return row.n;
 }
 
 describe('tagSnapshots matches the original window-function query', () => {
@@ -197,16 +195,14 @@ describe('tagSnapshots matches the original window-function query', () => {
         [T0 - 3 * BRACKET, T0 - 3 * BRACKET],
         [T0 + 3_600_000, T0 + 2 * 3_600_000],
       ];
-      const exclusions: Array<string[] | undefined> = [undefined, [DEVICE_A], [DEVICE_B], [DEVICE_A, DEVICE_B]];
-
       let compared = 0;
       let singles = 0;
       for (const orgId of [ORG, OTHER_ORG]) {
         for (const [from, to] of windows) {
-          for (const exclude of exclusions) {
-            const label = `org=${orgId} window=${from}..${to} exclude=${exclude?.join(',') ?? '-'}`;
-            const expected = reference(orgId, from, to, exclude);
-            const actual = store.tagSnapshots({ orgId, from, to }, exclude);
+          {
+            const label = `org=${orgId} window=${from}..${to}`;
+            const expected = reference(orgId, from, to);
+            const actual = store.tagSnapshots({ orgId, from, to });
             // Membership, order, and everything not read off one particular
             // row: none of these depend on a tie.
             expect(
@@ -217,14 +213,14 @@ describe('tagSnapshots matches the original window-function query', () => {
               const r = expected[i]!;
               // Where two readers share the latest round (or the latest fix)
               // the old query took either row; compare only where it had no choice.
-              if (orgReadingsAt(orgId, s.tagId, s.lastSeenAt, exclude, false) === 1) {
+              if (readingsAt(s.tagId, s.lastSeenAt, false) === 1) {
                 expect(
                   [s.batteryMv, s.rssi, s.movementState, s.sourceDeviceImei, s.stillSince],
                   `${label} tag=${s.tagId}`,
                 ).toEqual([r.battery_mv, r.rssi, r.movement_state, r.source_device_imei, r.still_since]);
                 singles++;
               }
-              if (s.fixAt !== null && orgReadingsAt(orgId, s.tagId, s.fixAt, exclude, true) === 1) {
+              if (s.fixAt !== null && readingsAt(s.tagId, s.fixAt, true) === 1) {
                 expect([s.lat, s.lon, s.gpsAgeSeconds], `${label} tag=${s.tagId}`).toEqual([r.lat, r.lon, r.gps_age_s]);
               }
             });
@@ -233,8 +229,8 @@ describe('tagSnapshots matches the original window-function query', () => {
         }
       }
       // Guards against a fixture that quietly compares empty lists.
-      expect(compared).toBeGreaterThan(100);
-      expect(singles).toBeGreaterThan(50);
+      expect(compared).toBeGreaterThan(25);
+      expect(singles).toBeGreaterThan(10);
     });
   }
 });

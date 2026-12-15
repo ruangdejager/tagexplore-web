@@ -686,7 +686,8 @@ export function MapTab(props: {
           : reading.linkId
             ? byRadioId.get(reading.linkId)
             : undefined;
-      origin ??= byImei.get(reading.sourceDeviceImei);
+      // Null for another organisation's reader, which is never drawn.
+      if (reading.sourceDeviceImei !== null) origin ??= byImei.get(reading.sourceDeviceImei);
       if (!origin) continue;
 
       const from: [number, number] = [origin.lat, origin.lon];

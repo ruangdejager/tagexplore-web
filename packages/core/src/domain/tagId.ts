@@ -98,6 +98,14 @@ export function shortDeviceId(imei: string): string {
 }
 
 /**
+ * What a tag's reading shows for the reader that heard it when that reader
+ * belongs to another organisation. The whitelist decides whose tag it is, so
+ * any organisation's reader can carry it in, but the reader itself is never
+ * named outside its own organisation: the API sends null in its place.
+ */
+export const OTHER_ORG_READER = 'Another organisation';
+
+/**
  * Renders a LoRa device id that arrives as an integer (the CBOR push and the
  * TTN uplink both carry it as a number, not text) in the stored form:
  *

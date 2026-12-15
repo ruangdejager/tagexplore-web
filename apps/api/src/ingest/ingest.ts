@@ -2,6 +2,7 @@ import { mergeSessions, parseLogText, type DiscoveryBlock, type DiscoverySession
 import type { Config } from '../config.js';
 import type { ReadingInput, RoundInput, Store } from '../db/index.js';
 import type { LiveBus } from '../events/bus.js';
+import { publishReadings } from '../events/readings.js';
 import { fetchDeviceSchedule, fetchUnitLogText } from './farmrangerClient.js';
 import { admitDiscovery } from './discoveryMode.js';
 import { pollDevicePosition } from './position.js';
@@ -183,7 +184,17 @@ export async function ingestDevice(
     // told the device is done, not counted through.
     if (readingsWritten > 0) {
       const device = store.getDevice(imei);
-      if (device) bus?.publish({ type: 'readings', orgId: device.orgId, imei, at: Date.now() });
+      // The span is padded by an hour each way: a round's bracket is its
+      // discovery anchor, which can sit a little either side of the log time.
+      if (device) {
+        publishReadings(bus, store, {
+          orgId: device.orgId,
+          imei,
+          at: Date.now(),
+          from: start.getTime() - 3_600_000,
+          to: now.getTime() + 3_600_000,
+        });
+      }
     }
 
     return { imei, blocksParsed, readingsWritten, from: start, to: now };

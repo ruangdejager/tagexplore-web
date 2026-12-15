@@ -66,21 +66,6 @@ function readWindow(query: Record<string, string | undefined>, nowMs: number): W
   return { from, to };
 }
 
-/**
- * `excludeDevices=imei1,imei2` drops those devices' readings from a query — a
- * device switched off in the main list. Absent or empty means no filter at
- * all (every device kept).
- */
-function parseExcludeDeviceImeis(query: Record<string, string | undefined>): string[] | undefined {
-  const raw = query['excludeDevices'];
-  if (!raw) return undefined;
-  const ids = raw
-    .split(',')
-    .map((s) => s.trim())
-    .filter(Boolean);
-  return ids.length ? ids : undefined;
-}
-
 export function bucketMinutesFor(from: number, to: number, floorMinutes: number): number {
   const rangeMinutes = (to - from) / 60_000;
   return Math.max(floorMinutes, Math.ceil(rangeMinutes / TARGET_CHART_POINTS));
@@ -181,19 +166,15 @@ export function createApi(deps: ApiDeps): Hono<Env> {
     if ('error' in window) return c.json({ error: window.error }, 400);
 
     const orgId = c.get('orgId');
-    const excludeDeviceImeis = parseExcludeDeviceImeis(query);
-    const cacheKey =
-      query['to'] === undefined && query['from'] === undefined
-        ? `${orgId}|${query['hours'] ?? ''}|${[...(excludeDeviceImeis ?? [])].sort().join(',')}`
-        : null;
+    const cacheKey = query['to'] === undefined && query['from'] === undefined ? `${orgId}|${query['hours'] ?? ''}` : null;
     const cached = cacheKey ? snapshotCache.get(cacheKey) : undefined;
     if (cached && Date.now() - cached.at < SNAPSHOT_CACHE_MS) return c.json(cached.body);
 
     const body = {
       from: window.from,
       to: window.to,
-      snapshots: deps.store.tagSnapshots({ orgId, ...window }, excludeDeviceImeis),
-      links: deps.store.linkReadings({ orgId, ...window }, excludeDeviceImeis),
+      snapshots: deps.store.tagSnapshots({ orgId, ...window }),
+      links: deps.store.linkReadings({ orgId, ...window }),
     };
     if (cacheKey) snapshotCache.set(cacheKey, { at: Date.now(), body });
     return c.json(body);
@@ -210,13 +191,12 @@ export function createApi(deps: ApiDeps): Hono<Env> {
     const hours = Number(query['hours'] ?? 72);
     if (!Number.isFinite(hours) || hours <= 0 || hours > 24 * 7) return c.json({ error: '`hours` must be between 0 and 168.' }, 400);
     const orgId = c.get('orgId');
-    const excludeDeviceImeis = parseExcludeDeviceImeis(query);
     const now = Date.now();
     const from = now - hours * 3_600_000;
     // A round's bracket can be rounded a little into the future.
     const to = now + 3_600_000;
-    const base = deps.store.tagSnapshots({ orgId, from: from - 364 * 86_400_000, to: from }, excludeDeviceImeis);
-    const readings = deps.store.historyReadings({ orgId, from, to }, excludeDeviceImeis);
+    const base = deps.store.tagSnapshots({ orgId, from: from - 364 * 86_400_000, to: from });
+    const readings = deps.store.historyReadings({ orgId, from, to });
     const labels = Object.fromEntries(deps.store.listOrgTags(orgId).map((t) => [t.tagId, t.label]));
     return c.json({ from, to: now, base, readings, labels });
   });
@@ -270,7 +250,7 @@ export function createApi(deps: ApiDeps): Hono<Env> {
       return c.json({ error: '`before` must be epoch milliseconds.' }, 400);
     }
     return c.json({
-      counts: deps.store.listDiscoveryCounts(c.get('orgId'), limit, parseExcludeDeviceImeis(c.req.query()), before),
+      counts: deps.store.listDiscoveryCounts(c.get('orgId'), limit, before),
     });
   });
 
@@ -291,7 +271,7 @@ export function createApi(deps: ApiDeps): Hono<Env> {
     const at = Number(c.req.query('at'));
     if (!Number.isFinite(at)) return c.json({ error: '`at` must be epoch milliseconds.' }, 400);
 
-    return c.json(deps.store.discoveryDetail(c.get('orgId'), at, parseExcludeDeviceImeis(c.req.query())));
+    return c.json(deps.store.discoveryDetail(c.get('orgId'), at));
   });
 
   /**

@@ -55,6 +55,7 @@ import { formatTagId, isFotaPseudoTagId, type TagReading } from '@tagexplore/cor
 import type { Config } from '../config.js';
 import type { ReadingInput, Store } from '../db/index.js';
 import type { LiveBus } from '../events/bus.js';
+import { publishReadings } from '../events/readings.js';
 import { admitDiscovery } from './discoveryMode.js';
 
 export const MODE_ADVANCED = 0;
@@ -471,7 +472,14 @@ export function storeTagDiscovery(
   // our 200 is lost on the way back, and making every open browser refetch for
   // a campaign it already has would be pure noise.
   if (!result.duplicate) {
-    bus?.publish({ type: 'readings', orgId: device.orgId, imei, at: receivedAtMs, bracketAt: result.bracketAt });
+    publishReadings(bus, store, {
+      orgId: device.orgId,
+      imei,
+      at: receivedAtMs,
+      bracketAt: result.bracketAt,
+      from: result.bracketAt,
+      to: result.bracketAt,
+    });
   }
 
   return {

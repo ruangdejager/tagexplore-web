@@ -261,9 +261,11 @@ CREATE TABLE IF NOT EXISTS device_identity_candidates (
 CREATE INDEX IF NOT EXISTS device_identity_candidates_pick
   ON device_identity_candidates(device_imei, kind, score DESC);
 
--- The per-organisation tag whitelist. A tag only becomes visible to an
--- organisation once it is listed here, even though its readings arrive
--- automatically through whichever of that organisation's devices heard it.
+-- The per-organisation tag whitelist, and the only thing that decides which
+-- organisation a tag belongs to. A reader is just the way a tag's reading
+-- reaches the server: a tag listed here is visible to this organisation
+-- whichever reader heard it, its own or another organisation's, and the same
+-- tag may be listed by more than one organisation.
 CREATE TABLE IF NOT EXISTS org_tags (
   org_id      TEXT NOT NULL REFERENCES organisations(id) ON DELETE CASCADE,
   tag_id      TEXT NOT NULL,
@@ -278,6 +280,10 @@ CREATE TABLE IF NOT EXISTS org_tags (
   created_at  INTEGER NOT NULL,
   PRIMARY KEY (org_id, tag_id)
 );
+
+-- Which organisations list a tag: the reverse of the primary key, for a
+-- reading coming in through any reader.
+CREATE INDEX IF NOT EXISTS org_tags_tag ON org_tags(tag_id);
 
 -- Geofence boundaries, read off a reader's own events feed (never the
 -- discovery logs) and cached per-organisation. region_id is the Farmranger
@@ -432,6 +438,7 @@ CREATE TABLE IF NOT EXISTS ttn_uplinks (
 );
 
 CREATE INDEX IF NOT EXISTS ttn_uplinks_device ON ttn_uplinks(device_imei, received_at DESC);
+CREATE INDEX IF NOT EXISTS ttn_uplinks_tag ON ttn_uplinks(tag_id, received_at DESC);
 
 -- Every LoRaWAN gateway that has passed on one of our uplinks, with the
 -- location it publishes (null when it keeps it private). Not owned by any
@@ -1026,25 +1033,20 @@ function asIdentitySource(value: unknown): IdentitySource | null {
 }
 
 /**
- * `AND <alias>.device_imei NOT IN (...)` built from named placeholders, for
- * queries that optionally drop a subset of an org's devices — one toggled
- * off in the UI. Excluding (rather than enumerating the kept ones) means
- * "every device switched off" naturally excludes everything, with no need
- * for the caller to know the full device list first. Empty/undefined means
- * no filter at all (every device kept).
+ * A reading's reader, kept only when it is one of the organisation's own
+ * devices, NULL otherwise.
+ *
+ * Which organisation a tag belongs to is decided by the whitelist alone: a
+ * reader is only the way a tag's reading reached the server, and any reader,
+ * whichever organisation it belongs to, can carry a tag another organisation
+ * has whitelisted. Those readings are that other organisation's data. The
+ * reader that carried them is not: its IMEI, and through it its position,
+ * stay with the organisation that owns it. Every org-scoped query that
+ * returns a reading's device goes through this, so the rule lives in one
+ * place.
  */
-function excludeDeviceFilterClause(
-  excludeDeviceImeis: string[] | undefined,
-  alias: string,
-): { sql: string; params: Record<string, string> } {
-  if (!excludeDeviceImeis || excludeDeviceImeis.length === 0) return { sql: '', params: {} };
-  const params: Record<string, string> = {};
-  const placeholders = excludeDeviceImeis.map((imei, i) => {
-    const key = `excludeImei${i}`;
-    params[key] = imei;
-    return `:${key}`;
-  });
-  return { sql: ` AND ${alias}.device_imei NOT IN (${placeholders.join(', ')})`, params };
+function ownReaderSql(alias: string, orgParam = ':org'): string {
+  return `CASE WHEN ${alias}.device_imei IN (SELECT imei FROM devices WHERE org_id = ${orgParam}) THEN ${alias}.device_imei END`;
 }
 
 export interface PushSubscriptionRow {
@@ -1300,7 +1302,9 @@ export class Store {
 
   /**
    * The gateways that heard an organisation's LoRaWAN tags since `sinceMs`,
-   * with where each one is (when it says).
+   * with where each one is (when it says): anything its own TTN applications
+   * received, plus any uplink of a tag on its whitelist, whichever
+   * organisation's application carried it.
    */
   listOrgGateways(orgId: string, sinceMs: number): LoRaWanGateway[] {
     // Heard gateways first, each with a hand-placed position overriding the
@@ -1317,12 +1321,13 @@ export class Store {
            FROM ttn_uplink_gateways ug
            JOIN devices d ON d.imei = ug.device_imei
            JOIN ttn_gateways g ON g.gateway_id = ug.gateway_id
-           LEFT JOIN manual_gateways m ON m.org_id = d.org_id AND m.gateway_id = g.gateway_id
-          WHERE d.org_id = ? AND ug.received_at >= ?
+           LEFT JOIN manual_gateways m ON m.org_id = :org AND m.gateway_id = g.gateway_id
+          WHERE ug.received_at >= :since
+            AND (d.org_id = :org OR ug.tag_id IN (SELECT tag_id FROM org_tags WHERE org_id = :org))
           GROUP BY g.gateway_id
           ORDER BY uplink_count DESC`,
       )
-      .all(orgId, sinceMs) as Array<Record<string, unknown>>;
+      .all({ org: orgId, since: sinceMs }) as Array<Record<string, unknown>>;
     const heard: LoRaWanGateway[] = rows.map((r) => ({
       gatewayId: String(r['gateway_id']),
       manualId: typeof r['manual_id'] === 'string' ? r['manual_id'] : null,
@@ -1465,16 +1470,21 @@ export class Store {
     return counts;
   }
 
-  /** Every gateway that heard the tag's newest stored uplink in this organisation, strongest first. */
+  /**
+   * Every gateway that heard the tag's newest stored uplink, strongest first:
+   * one this organisation's own TTN applications received, or, when the tag
+   * is on its whitelist, one any organisation's application carried.
+   */
   listTagGatewayReceptions(orgId: string, tagId: string): GatewayReception[] {
     const latest = this.db
       .prepare(
         `SELECT ug.dev_eui, ug.f_cnt, ug.bracket_at
            FROM ttn_uplink_gateways ug JOIN devices d ON d.imei = ug.device_imei
-          WHERE d.org_id = ? AND ug.tag_id = ?
+          WHERE ug.tag_id = :tag
+            AND (d.org_id = :org OR EXISTS (SELECT 1 FROM org_tags t WHERE t.org_id = :org AND t.tag_id = ug.tag_id))
           ORDER BY ug.received_at DESC LIMIT 1`,
       )
-      .get(orgId, tagId) as { dev_eui: string; f_cnt: number; bracket_at: number } | undefined;
+      .get({ org: orgId, tag: tagId }) as { dev_eui: string; f_cnt: number; bracket_at: number } | undefined;
     if (!latest) return [];
     const rows = this.db
       .prepare(
@@ -1502,7 +1512,8 @@ export class Store {
    * For each tag, the gateways that heard its newest uplink received in
    * [`from`, `to`] — what link view draws a LoRaWAN tag's pulse to. Browsing
    * a past round passes that round as `to`, so the lines are the ones that
-   * stood then.
+   * stood then. Covers what this organisation's own TTN applications received,
+   * plus any uplink of a tag on its whitelist, whichever application carried it.
    */
   listTagGatewayLinks(orgId: string, from: number, to: number): TagGatewayLink[] {
     const rows = this.db
@@ -1512,7 +1523,8 @@ export class Store {
              SELECT ug.tag_id, ug.dev_eui, ug.f_cnt, ug.bracket_at,
                     ROW_NUMBER() OVER (PARTITION BY ug.tag_id ORDER BY ug.received_at DESC) rn
                FROM ttn_uplink_gateways ug JOIN devices d ON d.imei = ug.device_imei
-              WHERE d.org_id = :org AND ug.received_at BETWEEN :from AND :to
+              WHERE ug.received_at BETWEEN :from AND :to
+                AND (d.org_id = :org OR ug.tag_id IN (SELECT tag_id FROM org_tags WHERE org_id = :org))
            ) WHERE rn = 1
          )
          SELECT ug.tag_id, ug.gateway_id, ug.rssi, ug.snr, ug.received_at, m.name,
@@ -1538,17 +1550,17 @@ export class Store {
   }
 
   /**
-   * The organisation's stored LoRaWAN uplinks of whitelisted tags, newest
-   * first, one row each. `before` (a `receivedAt`) pages further back.
+   * Stored LoRaWAN uplinks of the organisation's whitelisted tags, whichever
+   * organisation's application carried them, newest first, one row each.
+   * `before` (a `receivedAt`) pages further back.
    */
   listLoRaWanUplinks(orgId: string, limit = 50, before?: number): LoRaWanUplinkRow[] {
     const rows = this.db
       .prepare(
         `SELECT u.dev_eui, u.f_cnt, u.bracket_at, u.tag_id, u.received_at, u.rssi, u.gateway_count, ot.label
-           FROM ttn_uplinks u
-           JOIN devices d ON d.imei = u.device_imei
-           JOIN org_tags ot ON ot.org_id = d.org_id AND ot.tag_id = u.tag_id
-          WHERE d.org_id = :org AND (:before IS NULL OR u.received_at < :before)
+           FROM org_tags ot
+           JOIN ttn_uplinks u ON u.tag_id = ot.tag_id
+          WHERE ot.org_id = :org AND (:before IS NULL OR u.received_at < :before)
           ORDER BY u.received_at DESC, u.tag_id ASC
           LIMIT :limit`,
       )
@@ -2374,14 +2386,28 @@ export class Store {
     this.db.prepare('DELETE FROM org_tags WHERE org_id = ? AND tag_id = ?').run(orgId, tagId);
   }
 
-  /** The whitelist plus, for each entry, when that tag was last heard by any of the org's devices. */
+  /**
+   * Every organisation whose whitelist lists a tag this reader heard in
+   * [`from`, `to`] — who else a batch of readings matters to, beyond the
+   * reader's own organisation, so their open screens can be told.
+   */
+  orgsListingTagsHeardBy(imei: string, from: number, to: number): string[] {
+    const rows = this.db
+      .prepare(
+        `SELECT DISTINCT t.org_id FROM readings r
+           JOIN org_tags t ON t.tag_id = r.tag_id
+          WHERE r.device_imei = ? AND r.bracket_at BETWEEN ? AND ?`,
+      )
+      .all(imei, from, to) as Array<{ org_id: string }>;
+    return rows.map((r) => r.org_id);
+  }
+
+  /** The whitelist plus, for each entry, when that tag was last heard by any reader. */
   listOrgTags(orgId: string): OrgTagRow[] {
     const rows = this.db
       .prepare(
         `SELECT t.org_id, t.tag_id, t.label, t.hidden, t.created_at,
-                (SELECT MAX(r.bracket_at) FROM readings r
-                   JOIN devices d ON d.imei = r.device_imei
-                  WHERE r.tag_id = t.tag_id AND d.org_id = t.org_id) AS last_seen_at
+                (SELECT MAX(r.bracket_at) FROM readings r WHERE r.tag_id = t.tag_id) AS last_seen_at
          FROM org_tags t WHERE t.org_id = ?
          ORDER BY t.tag_id ASC`,
       )
@@ -2478,6 +2504,8 @@ export class Store {
   /**
    * Tag IDs a device actually heard that nobody has whitelisted yet — the queue
    * an admin works from when a new batch of tags is deployed into the field.
+   * "Nobody" means no organisation at all: a tag another organisation has
+   * whitelisted is already that organisation's, whichever reader heard it.
    */
   listUnclaimedTags(sinceMs: number, orgId?: string): UnclaimedTagRow[] {
     const where = orgId ? 'AND d.org_id = ?' : '';
@@ -2488,7 +2516,7 @@ export class Store {
        JOIN devices d ON d.imei = r.device_imei
        LEFT JOIN organisations o ON o.id = d.org_id
        WHERE r.bracket_at >= ? ${where}
-         AND NOT EXISTS (SELECT 1 FROM org_tags t WHERE t.org_id = d.org_id AND t.tag_id = r.tag_id)
+         AND NOT EXISTS (SELECT 1 FROM org_tags t WHERE t.tag_id = r.tag_id)
        GROUP BY r.tag_id, r.device_imei, d.org_id
        ORDER BY last_seen_at DESC`,
     );
@@ -3073,12 +3101,13 @@ export class Store {
    * whole point of a heatmap is to show where a tag has actually been.
    */
   gpsPoints({ orgId, from, to }: ReadingWindow): GpsPoint[] {
+    // Driven from the whitelist, whichever reader heard the tag (see
+    // `ownReaderSql`), so each tag is a seek into the (tag, time) index.
     const rows = this.db
       .prepare(
-        `SELECT r.lat, r.lon FROM readings r
-           JOIN devices d ON d.imei = r.device_imei
-          WHERE d.org_id = ? AND r.bracket_at BETWEEN ? AND ? AND r.has_gps = 1
-            AND EXISTS (SELECT 1 FROM org_tags t WHERE t.org_id = d.org_id AND t.tag_id = r.tag_id)`,
+        `SELECT r.lat, r.lon FROM org_tags t
+           JOIN readings r ON r.tag_id = t.tag_id
+          WHERE t.org_id = ? AND r.bracket_at BETWEEN ? AND ? AND r.has_gps = 1`,
       )
       .all(orgId, from, to) as Array<{ lat: number; lon: number }>;
     return rows;
@@ -3095,11 +3124,10 @@ export class Store {
     const placeholders = tagIds.map(() => '?').join(', ');
     const rows = this.db
       .prepare(
-        `SELECT r.tag_id, r.lat, r.lon, r.bracket_at AS t FROM readings r
-           JOIN devices d ON d.imei = r.device_imei
-          WHERE d.org_id = ? AND r.bracket_at BETWEEN ? AND ? AND r.has_gps = 1
-            AND r.tag_id IN (${placeholders})
-            AND EXISTS (SELECT 1 FROM org_tags t WHERE t.org_id = d.org_id AND t.tag_id = r.tag_id)
+        `SELECT r.tag_id, r.lat, r.lon, r.bracket_at AS t FROM org_tags t
+           JOIN readings r ON r.tag_id = t.tag_id
+          WHERE t.org_id = ? AND r.bracket_at BETWEEN ? AND ? AND r.has_gps = 1
+            AND t.tag_id IN (${placeholders})
           ORDER BY r.tag_id ASC, r.bracket_at ASC`,
       )
       .all(orgId, from, to, ...tagIds) as Array<{ tag_id: string; lat: number; lon: number; t: number }>;
@@ -3107,25 +3135,31 @@ export class Store {
   }
 
   /**
-   * Unique-tag count per discovery round — one row per bracket any of the
-   * org's devices reported at, newest first. `count` is deduped across
-   * devices (a tag two readers both heard in the same round counts once),
-   * unlike `rounds.tag_count` which is per-device. The most recent row is
-   * "the latest discovery"; the rest is what the count-history list scrolls
-   * through.
+   * Unique-tag count per discovery round, newest first: for each round, how
+   * many distinct tags on the organisation's whitelist any reader heard.
+   * Readers only deliver discovery rows; which organisation a tag counts for
+   * is the whitelist's call alone, so a tag carried in by another
+   * organisation's reader counts here exactly as one this organisation's own
+   * reader heard. The count is deduped across readers (a tag two readers both
+   * heard in the same round counts once), unlike `rounds.tag_count`, which is
+   * per reader. The most recent row is "the latest discovery"; the rest is
+   * what the count-history list scrolls through.
    *
-   * The brackets come from the rounds as well as the readings, which is what
-   * puts a zero on the list. A discovery that heard nothing — or heard only
-   * tags this organisation has not whitelisted — writes a round row and no
-   * readings, and driving this off the readings alone made that campaign
+   * A round is listed when any reader heard a whitelisted tag in it, or when
+   * one of the organisation's own readers reported it. The second half is
+   * what puts a zero on the list: a discovery that heard nothing, or heard
+   * only tags this organisation has not whitelisted, writes a round row and
+   * no readings, and driving this off the readings alone made that campaign
    * vanish as though the reader had never reported. A reader that ran and
    * found nothing is a result, and a gap in the history is a different claim
    * entirely: that nothing ran.
    *
-   * The timing columns follow the same precedence the writes do: if any of the
-   * bracket's rounds was pushed to us, the bracket is reported as `cbor` and
-   * only the pushed rounds are consulted for its timing; otherwise it falls
-   * back to the scraped ones.
+   * The timing columns come from the rounds that contributed: the
+   * organisation's own readers' rounds, plus the round of any other reader
+   * that heard one of its tags. They follow the same precedence the writes
+   * do: if any of those rounds was pushed to us, the bracket is reported as
+   * `cbor` and only the pushed rounds are consulted for its timing; otherwise
+   * it falls back to the scraped ones.
    *
    * - `receivedAt` is when the campaign's data actually reached the server, and
    *   exists only on a pushed round. Earliest wins when several readers pushed
@@ -3135,52 +3169,42 @@ export class Store {
    *   bracket. On a scraped one it stays the old inference: the slowest
    *   device's `rounds.duration_seconds`, how long after the bracket boundary
    *   (discovery is assumed to start exactly on it) the round's last good
-   *   block landed. Null when no round row exists for the bracket at all
-   *   (older data, or every device excluded by `excludeDeviceImeis`).
+   *   block landed. Null when no contributing round row exists (older data).
    *
    * `before` pages the list: only brackets strictly older than it are
    * returned, so passing the oldest `bracketAt` already shown fetches the next
    * page back without repeating or skipping a row.
    */
-  listDiscoveryCounts(
-    orgId: string,
-    limit = 200,
-    excludeDeviceImeis?: string[],
-    before?: number,
-  ): DiscoveryCountPoint[] {
-    const filterReadings = excludeDeviceFilterClause(excludeDeviceImeis, 'rd');
-    const filterRounds = excludeDeviceFilterClause(excludeDeviceImeis, 'ro');
-    const filterBracketRounds = excludeDeviceFilterClause(excludeDeviceImeis, 'ro2');
-    // One correlated subquery over the bracket's rounds, shaped four ways:
-    // `pushed` picks the rounds this path is allowed to look at, so "pushed if
-    // there are any, scraped otherwise" is a COALESCE of two of them rather
-    // than a second pass over the table.
+  listDiscoveryCounts(orgId: string, limit = 200, before?: number): DiscoveryCountPoint[] {
+    // One correlated subquery over the bracket's contributing rounds, shaped
+    // four ways: `pushed` picks the rounds this path is allowed to look at, so
+    // "pushed if there are any, scraped otherwise" is a COALESCE of two of them
+    // rather than a second pass over the table.
     const roundAgg = (aggregate: string, pushed: boolean): string =>
       `(SELECT ${aggregate} FROM rounds ro
-          JOIN devices d2 ON d2.imei = ro.device_imei
-         WHERE d2.org_id = :org AND ro.bracket_at = r.bracket_at
+         WHERE ro.bracket_at = r.bracket_at
            AND ro.source ${pushed ? '<>' : '='} 'log'
-           ${filterRounds.sql})`;
-    // The bracket list is a union of the two tables so that a round with no
-    // readings still gets a row; the count is then a left join back to the
-    // readings, which yields 0 for exactly those brackets. `r` stays the alias
-    // the `roundAgg` subqueries correlate on, so they are unchanged by this.
+           AND (ro.device_imei IN (SELECT imei FROM devices WHERE org_id = :org)
+                OR EXISTS (SELECT 1 FROM readings x JOIN org_tags xt ON xt.tag_id = x.tag_id
+                            WHERE xt.org_id = :org AND x.bracket_at = ro.bracket_at
+                              AND x.device_imei = ro.device_imei)))`;
+    // The bracket list is a union of the two sources so that a round with no
+    // whitelisted readings still gets a row; the count is then a lookup back
+    // into the readings, which yields 0 for exactly those brackets. `r` stays
+    // the alias the `roundAgg` subqueries correlate on.
     const rows = this.db
       .prepare(
         `WITH r AS (
            SELECT bracket_at FROM (
              SELECT rd.bracket_at AS bracket_at
-               FROM readings rd
-               JOIN devices d ON d.imei = rd.device_imei
-              WHERE d.org_id = :org
-                AND EXISTS (SELECT 1 FROM org_tags t WHERE t.org_id = d.org_id AND t.tag_id = rd.tag_id)
-                ${filterReadings.sql}
+               FROM org_tags t
+               JOIN readings rd ON rd.tag_id = t.tag_id
+              WHERE t.org_id = :org
              UNION
              SELECT ro2.bracket_at AS bracket_at
                FROM rounds ro2
                JOIN devices d ON d.imei = ro2.device_imei
               WHERE d.org_id = :org
-                ${filterBracketRounds.sql}
            )
            WHERE :before IS NULL OR bracket_at < :before
            ORDER BY bracket_at DESC
@@ -3189,10 +3213,8 @@ export class Store {
          SELECT r.bracket_at AS bracket_at,
                 (SELECT COUNT(DISTINCT rd.tag_id)
                    FROM readings rd
-                   JOIN devices d ON d.imei = rd.device_imei
-                  WHERE d.org_id = :org AND rd.bracket_at = r.bracket_at
-                    AND EXISTS (SELECT 1 FROM org_tags t WHERE t.org_id = d.org_id AND t.tag_id = rd.tag_id)
-                    ${filterReadings.sql}) AS count,
+                  WHERE rd.bracket_at = r.bracket_at
+                    AND rd.tag_id IN (SELECT tag_id FROM org_tags WHERE org_id = :org)) AS count,
                 COALESCE(
                   ${roundAgg('MAX(ro.duration_seconds)', true)},
                   ${roundAgg('MAX(ro.duration_seconds)', false)}
@@ -3203,16 +3225,7 @@ export class Store {
            FROM r
           ORDER BY r.bracket_at DESC`,
       )
-      .all({
-        org: orgId,
-        limit,
-        before: before ?? null,
-        // All three clauses name the same parameters — the alias differs, the
-        // excluded IMEIs do not — so merging them is a no-op past the first.
-        ...filterReadings.params,
-        ...filterRounds.params,
-        ...filterBracketRounds.params,
-      }) as Array<{
+      .all({ org: orgId, limit, before: before ?? null }) as Array<{
       bracket_at: number;
       count: number;
       duration_seconds: number | null;
@@ -3242,9 +3255,13 @@ export class Store {
    * organisation's whitelist, since "why is this tag not showing up" is one of
    * the questions it exists to answer. The route restricts it to `dev` and
    * `admin` accounts for exactly that reason.
+   *
+   * The rounds are the organisation's own readers' only. The readings are
+   * everything its own readers heard, plus any other reader's readings of a
+   * tag on its whitelist — those count towards its rounds too (see
+   * `listDiscoveryCounts`) — with that other reader's IMEI withheld.
    */
-  discoveryDetail(orgId: string, bracketAt: number, excludeDeviceImeis?: string[]): DiscoveryDetail {
-    const filterRounds = excludeDeviceFilterClause(excludeDeviceImeis, 'ro');
+  discoveryDetail(orgId: string, bracketAt: number): DiscoveryDetail {
     const roundRows = this.db
       .prepare(
         `SELECT ro.device_imei, d.label AS device_label, ro.tag_count, ro.duration_seconds,
@@ -3255,10 +3272,9 @@ export class Store {
            LEFT JOIN tag_discovery_posts p
              ON p.device_imei = ro.device_imei AND p.bracket_at = ro.bracket_at
           WHERE d.org_id = :org AND ro.bracket_at = :bracket
-            ${filterRounds.sql}
           ORDER BY d.label COLLATE NOCASE ASC, ro.device_imei ASC`,
       )
-      .all({ org: orgId, bracket: bracketAt, ...filterRounds.params }) as Array<{
+      .all({ org: orgId, bracket: bracketAt }) as Array<{
       device_imei: string;
       device_label: string | null;
       tag_count: number;
@@ -3276,15 +3292,14 @@ export class Store {
       byte_count: number | null;
     }>;
 
-    const filterReadings = excludeDeviceFilterClause(excludeDeviceImeis, 'r');
     const readingRows = this.db
       .prepare(
-        `SELECT r.device_imei, r.tag_id, r.battery_mv, r.rssi, r.hops, r.wave_count, r.movement_state,
-                r.lat, r.lon, r.has_gps, r.fw_patch, r.gps_age_s, r.link_id, r.triggers, r.source
+        `SELECT ${ownReaderSql('r')} AS device_imei, r.tag_id, r.battery_mv, r.rssi, r.hops, r.wave_count,
+                r.movement_state, r.lat, r.lon, r.has_gps, r.fw_patch, r.gps_age_s, r.link_id, r.triggers, r.source
            FROM readings r
-           JOIN devices d ON d.imei = r.device_imei
-          WHERE d.org_id = :org AND r.bracket_at = :bracket
-            ${filterReadings.sql}
+          WHERE r.bracket_at = :bracket
+            AND (r.device_imei IN (SELECT imei FROM devices WHERE org_id = :org)
+                 OR r.tag_id IN (SELECT tag_id FROM org_tags WHERE org_id = :org))
           -- Wave first, then hops: the two columns that say where a tag sat in
           -- the mesh, so the table reads outward from the primary. The
           -- IS NULL terms push basic-mode rows (which report neither) to the
@@ -3294,8 +3309,8 @@ export class Store {
                    r.hops IS NULL, r.hops ASC,
                    r.tag_id ASC, r.device_imei ASC`,
       )
-      .all({ org: orgId, bracket: bracketAt, ...filterReadings.params }) as Array<{
-      device_imei: string;
+      .all({ org: orgId, bracket: bracketAt }) as Array<{
+      device_imei: string | null;
       tag_id: string;
       battery_mv: number | null;
       rssi: number | null;
@@ -3374,20 +3389,21 @@ export class Store {
    * window. Two separate "latest" passes, because the newest reading of a tag
    * frequently carries no fix while an older one does — the position is a
    * property of the tag, not of the scan that happened to mention it.
+   *
+   * Every reader's readings count, whichever organisation owns the reader:
+   * the whitelist alone decides whose tag it is. `sourceDeviceImei` is null
+   * when the latest reading came in through another organisation's reader.
    */
-  tagSnapshots({ orgId, from, to }: ReadingWindow, excludeDeviceImeis?: string[]): TagSnapshot[] {
-    const filter = excludeDeviceFilterClause(excludeDeviceImeis, 'r');
-    const scope = `r.bracket_at BETWEEN :from AND :to
-                   AND r.device_imei IN (SELECT imei FROM devices WHERE org_id = :org)${filter.sql}`;
+  tagSnapshots({ orgId, from, to }: ReadingWindow): TagSnapshot[] {
+    const scope = `r.bracket_at BETWEEN :from AND :to`;
     const rows = this.db
       .prepare(
         // Driven from the whitelist, one handful of index seeks per tag,
         // rather than gathering every reading in the window and ranking them:
         // the window is a year, so that grew with the org's whole history
         // while this grows only with its tag count. Every subquery scopes
-        // `r` the same way — in the window, read by one of the org's devices,
-        // minus any switched off — so they all agree on what "the tag's
-        // readings" are. Only the round count still walks the window, and it
+        // `r` the same way — in the window, read by any reader — so they all
+        // agree on what "the tag's readings" are. Only the round count still walks the window, and it
         // does so in the (tag, time, device) index without touching the table.
         `WITH picks AS (
            SELECT t.tag_id, t.label,
@@ -3407,7 +3423,8 @@ export class Store {
             WHERE t.org_id = :org
          )
          SELECT p.tag_id, p.label, l.bracket_at AS last_seen_at, l.battery_mv, l.rssi, l.hops,
-                l.wave_count, l.movement_state, l.fw_patch, l.link_id, l.triggers, l.device_imei AS source_device_imei,
+                l.wave_count, l.movement_state, l.fw_patch, l.link_id, l.triggers,
+                ${ownReaderSql('l')} AS source_device_imei,
                 g.lat, g.lon, g.bracket_at AS fix_at, g.gps_age_s, p.reading_count,
                 -- The first still reading after that. Two readers disagreeing
                 -- in the latest round can leave no streak to measure; the
@@ -3422,7 +3439,7 @@ export class Store {
            LEFT JOIN readings g ON g.rowid = p.gps_id
           ORDER BY l.bracket_at DESC, p.tag_id ASC`,
       )
-      .all({ org: orgId, from, to, ...filter.params }) as Array<{
+      .all({ org: orgId, from, to }) as Array<{
       tag_id: string;
       label: string | null;
       last_seen_at: number;
@@ -3434,7 +3451,7 @@ export class Store {
       fw_patch: number | null;
       link_id: string | null;
       triggers: number | null;
-      source_device_imei: string;
+      source_device_imei: string | null;
       lat: number | null;
       lon: number | null;
       fix_at: number | null;
@@ -3471,22 +3488,20 @@ export class Store {
    * `from` is exclusive, `to` inclusive, to sit right after a `tagSnapshots`
    * taken `to: from`.
    */
-  historyReadings({ orgId, from, to }: ReadingWindow, excludeDeviceImeis?: string[]): HistoryReading[] {
-    const filter = excludeDeviceFilterClause(excludeDeviceImeis, 'r');
+  historyReadings({ orgId, from, to }: ReadingWindow): HistoryReading[] {
     const rows = this.db
       .prepare(
-        `SELECT r.bracket_at, r.device_imei, r.tag_id, r.battery_mv, r.rssi, r.hops, r.wave_count,
-                r.movement_state, r.lat, r.lon, r.has_gps, r.fw_patch, r.gps_age_s, r.link_id, r.triggers
-           FROM readings r
-           JOIN devices d ON d.imei = r.device_imei
-          WHERE d.org_id = :org AND r.bracket_at > :from AND r.bracket_at <= :to
-            AND EXISTS (SELECT 1 FROM org_tags t WHERE t.org_id = :org AND t.tag_id = r.tag_id)
-            ${filter.sql}
-          ORDER BY r.bracket_at ASC`,
+        `SELECT r.bracket_at, ${ownReaderSql('r')} AS device_imei, r.tag_id, r.battery_mv, r.rssi, r.hops,
+                r.wave_count, r.movement_state, r.lat, r.lon, r.has_gps, r.fw_patch, r.gps_age_s, r.link_id,
+                r.triggers
+           FROM org_tags t
+           JOIN readings r ON r.tag_id = t.tag_id
+          WHERE t.org_id = :org AND r.bracket_at > :from AND r.bracket_at <= :to
+          ORDER BY r.bracket_at ASC, r.device_imei ASC`,
       )
-      .all({ org: orgId, from, to, ...filter.params }) as Array<{
+      .all({ org: orgId, from, to }) as Array<{
       bracket_at: number;
-      device_imei: string;
+      device_imei: string | null;
       tag_id: string;
       battery_mv: number | null;
       rssi: number | null;
@@ -3526,25 +3541,22 @@ export class Store {
    * tag org-wide, this keeps one row per (tag, device) so a tag two readers
    * both heard that round yields a link line from each, not just one.
    */
-  linkReadings({ orgId, from, to }: ReadingWindow, excludeDeviceImeis?: string[]): LinkReading[] {
-    const filter = excludeDeviceFilterClause(excludeDeviceImeis, 'r');
+  linkReadings({ orgId, from, to }: ReadingWindow): LinkReading[] {
     const rows = this.db
       .prepare(
         `WITH scoped AS (
-           SELECT r.* FROM readings r
-             JOIN devices d ON d.imei = r.device_imei
-            WHERE d.org_id = :org AND r.bracket_at BETWEEN :from AND :to
-              AND EXISTS (SELECT 1 FROM org_tags t WHERE t.org_id = :org AND t.tag_id = r.tag_id)
-              ${filter.sql}
+           SELECT r.* FROM org_tags t
+             JOIN readings r ON r.tag_id = t.tag_id
+            WHERE t.org_id = :org AND r.bracket_at BETWEEN :from AND :to
          ),
          latest_bracket AS (SELECT MAX(bracket_at) AS b FROM scoped)
-         SELECT s.tag_id, s.device_imei AS source_device_imei, s.link_id, s.wave_count
+         SELECT s.tag_id, ${ownReaderSql('s')} AS source_device_imei, s.link_id, s.wave_count
            FROM scoped s, latest_bracket b
           WHERE s.bracket_at = b.b`,
       )
-      .all({ org: orgId, from, to, ...filter.params }) as Array<{
+      .all({ org: orgId, from, to }) as Array<{
       tag_id: string;
-      source_device_imei: string;
+      source_device_imei: string | null;
       link_id: string | null;
       wave_count: number | null;
     }>;
@@ -3579,12 +3591,11 @@ export class Store {
         `SELECT r.tag_id,
                 (r.bracket_at / ${bucketMs}) * ${bucketMs} AS t,
                 CAST(ROUND(AVG(r.battery_mv)) AS INTEGER)  AS mv
-           FROM readings r
-           JOIN devices d ON d.imei = r.device_imei
-          WHERE d.org_id = ? AND r.bracket_at BETWEEN ? AND ?
+           FROM org_tags ot
+           JOIN readings r ON r.tag_id = ot.tag_id
+          WHERE ot.org_id = ? AND r.bracket_at BETWEEN ? AND ?
             AND r.battery_mv IS NOT NULL
-            AND r.tag_id IN (${placeholders})
-            AND EXISTS (SELECT 1 FROM org_tags ot WHERE ot.org_id = d.org_id AND ot.tag_id = r.tag_id)
+            AND ot.tag_id IN (${placeholders})
           GROUP BY r.tag_id, t
           ORDER BY r.tag_id ASC, t ASC`,
       )

@@ -451,7 +451,8 @@ export interface DiscoveryPostDetail {
 
 /** One stored `readings` row of a discovery round, unaggregated. */
 export interface DiscoveryReadingDetail {
-  deviceImei: string;
+  /** Null when another organisation's reader heard this tag: a reader stays with its own organisation. */
+  deviceImei: string | null;
   tagId: string;
   batteryMv: number | null;
   rssi: number | null;
@@ -498,8 +499,13 @@ export interface TagSnapshot {
   linkId: string | null;
   /** The tag's trigger value at its latest reading; null when that reading carried none. */
   triggers: number | null;
-  /** The device whose log carried the most recent reading. */
-  sourceDeviceImei: string;
+  /**
+   * The reader whose log carried the most recent reading. Null when that
+   * reader belongs to another organisation: the whitelist alone decides whose
+   * tag it is, so any reader can carry it in, but a reader is never shown
+   * outside its own organisation.
+   */
+  sourceDeviceImei: string | null;
   /** Most recent GPS-carrying reading. Null when the tag has never reported a fix. */
   lat: number | null;
   lon: number | null;
@@ -526,7 +532,8 @@ export interface TagSnapshot {
  */
 export interface LinkReading {
   tagId: string;
-  sourceDeviceImei: string;
+  /** Null when the reader belongs to another organisation (see `TagSnapshot`). */
+  sourceDeviceImei: string | null;
   linkId: string | null;
   waveCount: number | null;
 }
